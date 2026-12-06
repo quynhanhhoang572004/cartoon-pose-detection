@@ -20,12 +20,12 @@ from collections import Counter, defaultdict
 # canonical character -> id (must match your data.yaml order + cat_offset=1).
 CANONICAL = {
     "tom": 1, "jerry": 2,
-    "bugs_bunny": 3, "pink_panther": 4, "sylvester": 5, "mickey_mouse": 6,
-    "goofy": 7,
+    "bugs_bunny": 3, "pink_panther": 4, "sylvester": 5, "mickey_mouse": 6, "mickey": 6,
+    "goofy": 7, "minnie": 8,
 }
 
 
-def merge(inputs, out_path, max_per_cat=None, seed=0):
+def merge(inputs, out_path, max_per_cat=None, seed=0, rank_by=None):
     id2name_canon = {v: k for k, v in CANONICAL.items()}
     categories, seen_files = [], {}
     images, annotations = [], []
@@ -77,12 +77,31 @@ def merge(inputs, out_path, max_per_cat=None, seed=0):
         keep = set()
         for cat, idxs in by_cat.items():
             random.shuffle(idxs)
+            # Rank before cutting. Two rules, in order:
+            #
+            #   1. A HAND label always outranks a pseudo-label. Without this the
+            #      shuffle can discard the five support frames -- the only real
+            #      labels the new character has, and the ones the whole episode
+            #      sampler depends on -- in favour of the model's own guesses.
+            #   2. Among pseudo-labels, prefer a higher `rank_by` field
+            #      (generate_pseudo writes `pseudo_score`: 1.0 means the support
+            #      subsets landed on the same pixel). Taking the clearest frames
+            #      first is what makes a growing per-round cap a curriculum
+            #      rather than just less data.
+            #
+            # The shuffle above still breaks ties, so behaviour without a score
+            # field is exactly what it was.
+            if rank_by:
+                idxs.sort(key=lambda i: (annotations[i].get("is_pseudo", 0) == 0,
+                                         annotations[i].get(rank_by, 0.0)),
+                          reverse=True)
             keep.update(idxs[:max_per_cat])
         annotations = [an for i, an in enumerate(annotations) if i in keep]
         kept_imgs = {an["image_id"] for an in annotations}
         images = [im for im in images if im["id"] in kept_imgs]
         per_cat = Counter(id2name_canon[an["category_id"]] for an in annotations)
-        print(f"  [balanced] capped each character to <= {max_per_cat} annotations")
+        print(f"  [balanced] capped each character to <= {max_per_cat} annotations"
+              + (f", ranked by {rank_by}" if rank_by else ", sampled at random"))
 
     # rebuild categories in canonical id order, reusing metadata from inputs
     meta_by_name = {}
@@ -119,6 +138,10 @@ if __name__ == "__main__":
     ap.add_argument("--max-per-cat", type=int, default=None,
                     help="cap each character to at most N annotations (balancing)")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--rank-by", default=None, metavar="FIELD",
+                    help="when capping with --max-per-cat, keep hand labels first "
+                         "and then the pseudo-labels with the highest FIELD "
+                         "(e.g. pseudo_score) instead of a random sample")
     ap.add_argument("inputs", nargs="+", help="COCO jsons to merge")
     a = ap.parse_args()
-    merge(a.inputs, a.out, a.max_per_cat, a.seed)
+    merge(a.inputs, a.out, a.max_per_cat, a.seed, a.rank_by)

@@ -55,6 +55,20 @@ SPG=${SPG:-$(( 2 / GPUS > 0 ? 2 / GPUS : 1 ))}
 CUMULATIVE=${CUMULATIVE:-1}   # 1: each round trains on from the last (Noisy Student).
                               # 0: each round restarts from BASE.
 MAX_PER_CAT=${MAX_PER_CAT:-}                 # set e.g. 150 for the "balanced" variant
+# CURRICULUM: a per-round cap, e.g. "120,240,480". Round r uses the r-th value
+# as MAX_PER_CAT (the last value repeats once the rounds outrun it), and
+# merge_coco keeps the HIGHEST-SCORING pseudo-labels instead of a random
+# sample. The point is self-paced learning: train round 1 on only the frames
+# the teacher is surest about, and let each better teacher earn more frames.
+#
+# Why this is not the --eps threshold that is already there: a threshold is a
+# fixed bar, so a model that grows over-confident in round 2 floods the
+# training set with its own mistakes -- textbook confirmation bias. A quota
+# caps how much noise can enter however confident the model becomes.
+#
+# Set it and MAX_PER_CAT is ignored. Empty = the old fixed-cap behaviour.
+CURRICULUM=${CURRICULUM:-}
+RANK_BY=${RANK_BY:-pseudo_score}             # the field generate_pseudo writes
 FILTER=${FILTER:-"--n-subsets 3 --shots 3 --eps 0.05 --min-visible 4 --use-embedding --emb-thresh 0.35"}
 TTA=${TTA:-"--steps 20 --lr 1e-3 --mode norm"}
 # The interpreter to run everything with. On Kaggle the repo's stack lives in a
@@ -128,27 +142,58 @@ CKPT=$BASE
 for r in $(seq 1 "$ROUNDS"); do
   echo "================ $TAG  round $r / $ROUNDS ================"
   WORK=$OUT/work_dirs/selftrain_${TAG}_r$r
-  ADAPTER=$ADAPT/${NAME}_adapter_r$r.pth
-  PSEUDO=$ADAPT/pseudo_${NAME}_r$r.json
+  # $TAG, not $NAME: two variants of the same character (balanced vs not,
+  # teacher-adapter on vs off) otherwise write over each other's pseudo-labels
+  # and adapters, which silently ruins any A/B between them. support.json
+  # deliberately stays keyed on $NAME so every variant shares one split.
+  ADAPTER=$ADAPT/${TAG}_adapter_r$r.pth
+  PSEUDO=$ADAPT/pseudo_${TAG}_r$r.json
   MERGED=$ADAPT/train_${TAG}_r$r.json
 
   # a) fit an adapter on the CURRENT model and teach with it. It is ~0.08% of
-  #    the parameters, so this is cheap, and a better teacher keeps far more
-  #    labels through the filter (on Goofy: 490 frames against 44).
-  echo "--- a) adapter for round $r ---"
-  "$PY" test_tta.py --config configs/cartoon/selftrain.py --checkpoint "$CKPT" \
-    --coco "$EVAL_COCO" --img-dir "$CHR_IMGS" --category "$CAT" \
-    --shots 5 --trials 1 --seed 0 $TTA --save-adapted "$ADAPTER" | tail -4
+  #    the parameters, so it is cheap, and a better teacher gets more frames
+  #    through the filter: on Goofy, coverage 0.221 -> 0.258, about +17%, with
+  #    no measurable difference in the accuracy of what survives.
+  #
+  #    An earlier note here claimed "490 frames against 44". That comparison
+  #    was confounded -- those two runs differed in the filter thresholds as
+  #    well as the teacher -- and the controlled number is the +17% above.
+  #
+  #    CAVEAT, and the reason TEACHER_ADAPTER exists: that +17% was measured
+  #    with the BASE model as teacher. On Goofy, adapting a model that has
+  #    ALREADY been self-trained makes it worse on every metric (round 2:
+  #    0.619 -> 0.587 at PCK@0.05), because the character is already learnt
+  #    and fitting 5 frames only overfits. The same argument may apply to the
+  #    teacher from round 2 on, which would mean this step quietly degrades
+  #    the labels -- and would explain why round 2 gained only +0.009.
+  #    Untested. TEACHER_ADAPTER=0 runs the rounds without it, for the A/B.
+  TEACHER_ADAPTER=${TEACHER_ADAPTER:-1}
+  if [ "$TEACHER_ADAPTER" = "1" ]; then
+    echo "--- a) adapter for round $r ---"
+    "$PY" test_tta.py --config configs/cartoon/selftrain.py --checkpoint "$CKPT" \
+      --coco "$EVAL_COCO" --img-dir "$CHR_IMGS" --category "$CAT" \
+      --shots 5 --trials 1 --seed 0 $TTA --save-adapted "$ADAPTER" | tail -4
+    TEACH=(--adapter "$ADAPTER")
+  else
+    echo "--- a) skipped: TEACHER_ADAPTER=0, teaching with the plain model ---"
+    TEACH=()
+  fi
 
   echo "--- b) pseudo-label $(ls "$UNLAB"/*.jpg | wc -l) frames ---"
   "$PY" generate_pseudo.py --config configs/cartoon/selftrain.py \
-    --checkpoint "$CKPT" --adapter "$ADAPTER" \
+    --checkpoint "$CKPT" "${TEACH[@]}" \
     --support-coco "$SUP" --support-img-dir "$CHR_IMGS" --category "$CAT" \
     --unlabeled-dir "$UNLAB" --out "$PSEUDO" $FILTER | tail -3
 
   echo "--- c) merge ---"   # query.json is deliberately NOT merged in
+  CAP=$MAX_PER_CAT
+  if [ -n "$CURRICULUM" ]; then
+    # the r-th entry, or the last one once the rounds outrun the schedule
+    CAP=$(echo "$CURRICULUM" | awk -F, -v r="$r" '{print (r<=NF) ? $r : $NF}')
+    echo "    curriculum round $r: at most $CAP per character, best first"
+  fi
   "$PY" "$ROOT/merge_coco.py" --out "$MERGED" \
-    ${MAX_PER_CAT:+--max-per-cat $MAX_PER_CAT} \
+    ${CAP:+--max-per-cat $CAP --rank-by $RANK_BY} \
     "$LBL_COCO" "$SUP" "$PSEUDO" | tail -3
 
   # d) train on from the previous round's weights (CUMULATIVE=1, the default)
