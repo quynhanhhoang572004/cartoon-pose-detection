@@ -24,3 +24,10 @@ server_data/
 /*.jpg
 /*.jpeg
 /*.png
+
+# ---- LaTeX build artifacts (keep the .tex and the preview .pdf) ----
+*.aux
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+paper/*.log

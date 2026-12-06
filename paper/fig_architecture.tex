@@ -1,0 +1,263 @@
+% =====================================================================
+%  Figure 1 -- Architecture overview
+%  Cartoon CAPE: few-shot pose estimation with test-time adaptation
+%
+%  PREAMBLE -- add these to your main .tex:
+%
+%    \usepackage{tikz}
+%    \usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds}
+%    \usepackage{amssymb}      % for \bigstar
+%    \usepackage{graphicx}     % for \resizebox
+%
+%  USE -- \input{fig_architecture} in the document body.
+%
+%  WIDTH -- the picture is about 21cm wide and is wrapped in
+%  \resizebox{\textwidth}{!}{...}, so it fits whatever column width the
+%  class gives it. In a one-column class, change figure* to figure.
+%
+%  IMAGES -- the three picture frames are stick placeholders. For real
+%  frames, replace each \poseplaceholder{<node>}{...}{...} line with
+%  \node at (<node>.center) {\includegraphics[width=1.9cm,height=1.5cm]{support.jpg}};
+%  and keep the coloured border \draw that follows it.
+%
+%  NOTE on key names: 'cap' and 'dim' are taken by TikZ itself, hence
+%  'lbl' and 'elab' below. Renaming them back will not compile.
+% =====================================================================
+
+\definecolor{encfill}{HTML}{BFE3E0}   % transformer encoder
+\definecolor{encline}{HTML}{3E8E88}
+\definecolor{propfill}{HTML}{BBD4F0}  % proposal generator
+\definecolor{propline}{HTML}{3B6FA8}
+\definecolor{decfill}{HTML}{CFC7E8}   % graph transformer decoder
+\definecolor{decline}{HTML}{6B5BA8}
+\definecolor{adjfill}{HTML}{F6D9AC}   % skeleton adjacency
+\definecolor{adjline}{HTML}{C98A2E}
+\definecolor{bbfill}{HTML}{DCE0E3}    % frozen backbone
+\definecolor{bbline}{HTML}{5A6470}
+\definecolor{oursfill}{HTML}{E8F3EC}  % our contributions
+\definecolor{oursline}{HTML}{1F7A4D}
+\definecolor{lossline}{HTML}{C8453C}  % loss terms
+\definecolor{supline}{HTML}{2E7D4F}   % support branch
+\definecolor{qryline}{HTML}{3B6FA8}   % query branch
+\definecolor{imgfill}{HTML}{CFE0EC}
+\definecolor{grdfill}{HTML}{C9BFA6}
+
+% A stick figure standing in for a real cartoon frame. Call it INSIDE the
+% tikzpicture, after the anchor node exists -- not in a node's text, where
+% the scope environment is not defined.
+%   #1 = anchor node name   #2 = skeleton colour   #3 = 1 for keypoint dots
+%
+% The pose is the project's own 'character_with_ears' rig, not a generic
+% stick man: 21 keypoints and the 21 edges listed in cvat2yolo_pose.py, so
+% the ears and the tail are really there and the caption's "21 skeleton
+% edges" is literally what is drawn. Proportions are cartoon (big head).
+%
+%   0 head        1 nose        2 ear_l      3 ear_r      4 eye_l
+%   5 eye_r       6 neck        7 sho_l      8 sho_r      9 hip_l
+%  10 hip_r      11 elb_l      12 elb_r     13 hand_l    14 hand_r
+%  15 knee_l     16 knee_r     17 foot_l    18 foot_r    19 tail_base
+%  20 tail_tip
+\newcommand{\poseplaceholder}[3]{%
+  \begin{scope}[shift={(#1.center)}]
+    \fill[imgfill] (-0.95,-0.75) rectangle (0.95,0.75);
+    \fill[grdfill] (-0.95,-0.75) rectangle (0.95,-0.45);
+    % head and the two ears, drawn as outlines so the rig reads as a face
+    \draw[#2, line width=0.6pt] (0,0.40) circle (0.22);
+    \draw[#2, line width=0.6pt] (-0.21,0.60) circle (0.11);
+    \draw[#2, line width=0.6pt] ( 0.21,0.60) circle (0.11);
+    % the 21 skeleton edges, in the order of data.yaml
+    \draw[#2, line width=0.6pt]
+      (0,0.46) -- (0,0.33)                 % head  -- nose
+      (0,0.46) -- (-0.21,0.60)             % head  -- ear_left
+      (0,0.46) -- ( 0.21,0.60)             % head  -- ear_right
+      (0,0.33) -- (-0.085,0.44)            % nose  -- eye_left
+      (0,0.33) -- ( 0.085,0.44)            % nose  -- eye_right
+      (0,0.33) -- (0,0.14)                 % nose  -- neck
+      (0,0.14) -- (-0.15,0.08)             % neck  -- shoulder_left
+      (0,0.14) -- ( 0.15,0.08)             % neck  -- shoulder_right
+      (-0.15,0.08) -- (-0.10,-0.17)        % shoulder_left  -- hip_left
+      ( 0.15,0.08) -- ( 0.10,-0.17)        % shoulder_right -- hip_right
+      (-0.10,-0.17) -- ( 0.10,-0.17)       % hip_left -- hip_right
+      (-0.15,0.08) -- (-0.27,-0.08)        % shoulder_left  -- elbow_left
+      ( 0.15,0.08) -- ( 0.27,-0.08)        % shoulder_right -- elbow_right
+      (-0.27,-0.08) -- (-0.33,-0.26)       % elbow_left  -- hand_left
+      ( 0.27,-0.08) -- ( 0.33,-0.26)       % elbow_right -- hand_right
+      (-0.10,-0.17) -- (-0.13,-0.35)       % hip_left  -- knee_left
+      ( 0.10,-0.17) -- ( 0.13,-0.35)       % hip_right -- knee_right
+      (-0.13,-0.35) -- (-0.15,-0.52)       % knee_left  -- foot_left
+      ( 0.13,-0.35) -- ( 0.15,-0.52)       % knee_right -- foot_right
+      (-0.10,-0.17) -- (-0.18,-0.19)       % hip_left  -- tail_base
+      (-0.18,-0.19) -- (-0.47,-0.07);      % tail_base -- tail_tip
+    % The tail is one straight segment on purpose: the rig gives it only two
+    % keypoints, so a curve would draw a joint the data does not have.
+    \ifnum#3=1
+      \foreach \p in {(0,0.46),(0,0.33),(-0.21,0.60),(0.21,0.60),%
+                      (-0.085,0.44),(0.085,0.44),(0,0.14),%
+                      (-0.15,0.08),(0.15,0.08),(-0.10,-0.17),(0.10,-0.17),%
+                      (-0.27,-0.08),(0.27,-0.08),(-0.33,-0.26),(0.33,-0.26),%
+                      (-0.13,-0.35),(0.13,-0.35),(-0.15,-0.52),(0.15,-0.52),%
+                      (-0.18,-0.19),(-0.47,-0.07)}
+        {\fill[red!80!black] \p circle (0.034);}
+    \fi
+  \end{scope}}
+
+% ---------------------------------------------------------------------
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+    font=\small,
+    >={Stealth[length=1.8mm,width=1.4mm]},
+    mod/.style   = {draw, rounded corners=2pt, align=center, inner sep=4pt,
+                    line width=0.6pt},
+    frame/.style = {inner sep=0pt, minimum width=1.9cm, minimum height=1.5cm},
+    ours/.style  = {mod, fill=oursfill, draw=oursline, line width=1.1pt,
+                    text=oursline},
+    loss/.style  = {draw=lossline, dashed, rounded corners=2pt, text=lossline,
+                    align=center, inner sep=3pt, font=\scriptsize,
+                    line width=0.6pt},
+    lbl/.style   = {align=center, font=\scriptsize, text=black!65},
+    elab/.style  = {align=center, font=\scriptsize, text=black!55},
+    sarr/.style  = {->, draw=supline, line width=0.7pt},
+    qarr/.style  = {->, draw=qryline, line width=0.7pt},
+    karr/.style  = {->, draw=black!65, line width=0.7pt},
+    oarr/.style  = {->, draw=adjline, line width=0.7pt},
+    larr/.style  = {->, draw=lossline, dashed, line width=0.55pt},
+    garr/.style  = {->, draw=oursline, dashed, line width=0.8pt},
+  ]
+
+  % ================= inputs =================
+  \node[frame] (sup) at (0,1.6) {};
+  \poseplaceholder{sup}{supline}{1}
+  \draw[supline, line width=1pt] (sup.south west) rectangle (sup.north east);
+  \node[lbl, below=1.5mm of sup] {Support\\$K=5$, annotated};
+
+  \node[frame] (qry) at (0,-1.9) {};
+  \poseplaceholder{qry}{black!45}{0}
+  \draw[qryline, line width=1pt] (qry.south west) rectangle (qry.north east);
+  \node[lbl, below=1.5mm of qry] {Query\\no annotation};
+
+  % ================= backbone =================
+  \node[mod, fill=bbfill, draw=bbline, minimum width=1.5cm, minimum height=3.0cm]
+       (bb) at (2.9,-0.05) {Swin\\V2-S\\[-1pt]\scriptsize frozen};
+  % The adapter's loss is named inside the box rather than in a node of its
+  % own: a loss that is active at inference is the unusual part of this
+  % architecture, and a separate node here collides with the query caption.
+  \node[ours, below=17mm of bb, font=\scriptsize, minimum width=2.4cm] (adp)
+       {adapter $\bigstar$\\[-1pt]0.08\% of params\\[-1pt]
+        \textcolor{lossline}{\itshape fitted at test time}};
+
+  \draw[sarr] (sup.east) to[out=0,in=150] (bb.north west);
+  \draw[qarr] (qry.east) to[out=0,in=205] (bb.south west);
+
+  % ================= token representations =================
+  \node[mod, fill=white, draw=bbline, minimum width=1.9cm, minimum height=1.5cm]
+       (fs) at (5.6,1.6) {};
+  \begin{scope}[shift={(fs.center)}]
+    \draw[bbline, line width=0.5pt]
+      (-0.5,0.38) -- (0.5,0.38) -- (0.5,-0.38) -- (-0.5,-0.38) -- cycle;
+    \draw[bbline, line width=0.5pt] (-0.5,0.38) -- (0.5,-0.38);
+    \filldraw[fill=propfill, draw=propline, line width=0.5pt] (-0.5,0.38) circle (0.13);
+    \filldraw[fill=red!30,   draw=lossline, line width=0.5pt] ( 0.5,0.38) circle (0.13);
+    \filldraw[fill=green!25, draw=supline,  line width=0.5pt] (-0.5,-0.38) circle (0.13);
+    \filldraw[fill=adjfill,  draw=adjline,  line width=0.5pt] ( 0.5,-0.38) circle (0.13);
+  \end{scope}
+  \node[lbl, below=1.5mm of fs] {$F_s$ keypoint tokens\\$K\times 21\times 768$};
+
+  \node[mod, fill=black!5, draw=bbline, minimum width=1.9cm, minimum height=1.4cm]
+       (fq) at (5.6,-1.9) {};
+  \begin{scope}[shift={(fq.center)}]
+    \draw[black!30, line width=0.4pt] \foreach \x in {-0.475,0,0.475} { (\x,-0.7) -- (\x,0.7) };
+    \draw[black!30, line width=0.4pt] \foreach \y in {-0.35,0,0.35} { (-0.95,\y) -- (0.95,\y) };
+  \end{scope}
+  \node[lbl, below=1.5mm of fq] {$F_q$ + positional enc.\\$H\!\cdot\!W\times 768$};
+
+  \draw[sarr] (bb.north east) to[out=30,in=180] (fs.west);
+  \draw[qarr] (bb.south east) to[out=-30,in=180] (fq.west);
+
+  % ================= aggregation (ours) =================
+  \node[ours, minimum width=2.2cm, minimum height=1.5cm]
+       (agg) at (8.4,1.6) {aggregate\\over $K$ shots $\bigstar$\\[1pt]\scriptsize $21\times 768$};
+  \draw[sarr] (fs.east) -- (agg.west);
+
+  % ================= encoder =================
+  \node[mod, fill=encfill, draw=encline, minimum width=1.6cm, minimum height=4.8cm]
+       (enc) at (11.0,-0.15) {Transformer\\Encoder};
+  \draw[sarr] (agg.east) to[out=0,in=150] (enc.north west);
+  \draw[qarr] (fq.east)  to[out=0,in=210] (enc.south west);
+
+  % ================= proposals and skeleton =================
+  \node[mod, fill=propfill, draw=propline, minimum width=2.0cm, minimum height=1.1cm]
+       (prop) at (13.8,1.6) {Proposal\\Generator};
+  \draw[karr] (enc.north east) to[out=20,in=180] (prop.west);
+
+  \node[mod, fill=adjfill, draw=adjline, minimum width=1.7cm, minimum height=1.2cm]
+       (adj) at (13.8,-1.9) {};
+  \begin{scope}[shift={(adj.center)}]
+    \fill[adjline!55] (-0.85,0.0)  rectangle (-0.425,0.3);
+    \fill[adjline!55] (0.0,0.3)    rectangle (0.425,0.6);
+    \fill[adjline!55] (0.425,-0.6) rectangle (0.85,-0.3);
+    \draw[adjline, line width=0.4pt] \foreach \x in {-0.425,0,0.425} { (\x,-0.6) -- (\x,0.6) };
+    \draw[adjline, line width=0.4pt] \foreach \y in {-0.3,0,0.3} { (-0.85,\y) -- (0.85,\y) };
+  \end{scope}
+  \node[lbl, below=1.5mm of adj] {Adjacency matrix\\21 skeleton edges};
+
+  % ================= decoder =================
+  \node[mod, fill=decfill, draw=decline, minimum width=2.2cm, minimum height=4.8cm]
+       (dec) at (16.8,-0.15) {Graph\\Transformer\\Decoder $\times 3$};
+  \draw[karr] (prop.east) to[out=0,in=140] node[elab, below, pos=0.45] {initial $x,y$} (dec.north west);
+  \draw[qarr] (enc.east)  to[out=0,in=180] node[elab, above, pos=0.5] {query features} (dec.west);
+  \draw[oarr] (adj.east)  to[out=0,in=215] (dec.south west);
+
+  % ================= prediction =================
+  \node[frame] (pred) at (19.7,-0.15) {};
+  \poseplaceholder{pred}{supline}{1}
+  \draw[supline, line width=1pt] (pred.south west) rectangle (pred.north east);
+  \node[lbl, below=1.5mm of pred] {Prediction\\$21\times 2$};
+  \draw[->, draw=decline, line width=0.7pt] (dec.east) -- (pred.west);
+
+  % ================= training losses =================
+  \node[loss, above=7mm of agg]  (lsc) {SupCon loss $\bigstar$};
+  \node[loss, above=7mm of prop] (lhm) {heatmap loss};
+  \node[loss] (lof) at ($(dec.north)+(0,1.0)$) {$\ell_1$ loss, 3 layers};
+  \draw[larr] (lsc.south) -- (agg.north);
+  \draw[larr] (lhm.south) -- (prop.north);
+  \draw[larr] (lof.south) -- (dec.north);
+
+  % ================= self-training round (ours) =================
+  \node[ours, minimum height=0.8cm, minimum width=2.8cm, font=\scriptsize]
+       (st1) at (8.0,-6.7) {614 unlabelled frames};
+  \node[ours, minimum height=0.8cm, minimum width=3.4cm, right=5mm of st1,
+        font=\scriptsize] (st2)
+       {agreement filter $\bigstar$\\[-1pt]$N$ resampled support subsets};
+  \node[ours, minimum height=0.8cm, minimum width=2.5cm, right=5mm of st2,
+        font=\scriptsize] (st3) {merge + retrain};
+  \draw[garr] (st1.east) -- (st2.west);
+  \draw[garr] (st2.east) -- (st3.west);
+
+  \begin{scope}[on background layer]
+    \node[draw=oursline, dashed, line width=0.9pt, rounded corners=3pt,
+          fill=oursfill, fit=(st1)(st2)(st3), inner sep=6mm] (stbox) {};
+  \end{scope}
+  \node[font=\scriptsize, text=oursline, anchor=north west]
+       at ($(stbox.north west)+(2mm,-1mm)$) {Self-training round $\bigstar$};
+
+  \draw[garr] (stbox.east) -- ++(1.0,0) |- ($(adp.south)+(0,-1.1)$) -- (adp.south);
+  \node[elab, anchor=south] at ($(adp.south)+(4.6,-1.05)$)
+       {next round: the student becomes the teacher};
+
+\end{tikzpicture}}
+
+\caption{\textbf{Architecture overview.} A shared frozen backbone extracts features from the
+annotated support frames (green) and from the unlabelled query (blue). Support features are
+sampled at the $21$ annotated pixels and aggregated across the $K$ shots into keypoint
+prototypes; a transformer encoder refines both streams; a similarity proposal generator supplies
+initial coordinates and the skeleton adjacency matrix supplies the graph, and a graph transformer
+decoder predicts the pose. $\bigstar$ marks our contributions: the test-time adapter on the
+backbone's normalisation affines, the aggregation over shots, the SupCon loss on the prototypes,
+and the self-training round that pseudo-labels unlabelled frames through a support-ensemble
+agreement filter. Dashed red terms are losses; all are used during training except the adapter's,
+which is fitted at inference on the support set alone. Everything unmarked is
+PoseAnything.}
+\label{fig:architecture}
+\end{figure*}

@@ -1,0 +1,33 @@
+% Compile this alone to check the figure:  pdflatex test_figure.tex
+% It is only a harness -- the figure itself lives in fig_architecture.tex.
+%
+% ONE PAGE: this harness is deliberately NOT twocolumn. A figure* is a
+% double-column float, and in twocolumn mode LaTeX can only place one at
+% the top of a LATER page, which leaves an empty page 1. In onecolumn,
+% figure* behaves as figure and lands on page 1. The real paper keeps
+% twocolumn; only this preview changes.
+\documentclass{article}
+% No "landscape" here: it SWAPS paperwidth and paperheight, which turned
+% this preview back into a portrait page. Give the size directly instead.
+\usepackage[margin=1.2cm,paperwidth=26cm,paperheight=22cm]{geometry}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\pagestyle{empty}
+\renewcommand{\cite}[1]{[#1]}   % stub, so the caption compiles without a .bib
+% Let a float own the whole page.
+\renewcommand{\topfraction}{1.0}
+\renewcommand{\textfraction}{0.0}
+% THE reason the preview used to start with a blank page: figure* is always
+% a DOUBLE-COLUMN float, even in a onecolumn class, and LaTeX can only place
+% one at the top of a page it has not started yet -- so it is always pushed
+% forward. For this preview only, run figure* as an ordinary figure. The
+% real paper keeps figure* and is unaffected; fig_architecture.tex is not
+% touched by this.
+\renewenvironment{figure*}[1][tbp]{\begin{figure}[#1]}{\end{figure}}
+\begin{document}
+\input{fig_architecture}
+\mbox{}
+\vfill
+\end{document}
