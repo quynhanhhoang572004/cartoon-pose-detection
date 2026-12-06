@@ -300,6 +300,36 @@ Do not start it until E1–E4 have reported.
 
 ---
 
+## E9 · Is the teacher worth adapting? (`TEACHER_ADAPTER` A/B)
+
+**Question it answers.** Every self-training round currently fits a test-time
+adapter on the teacher *before* it labels the 614 frames —
+`TEACHER_ADAPTER` defaults to `1` in `train_pseudo.sh`. Nobody has ever tested
+whether that step earns its runtime. It may be doing nothing.
+
+This is the cheapest open question in the whole plan: one round, one run.
+
+```bash
+BASE=<r1 latest.pth> MAX_PER_CAT=150 TEACHER_ADAPTER=0 bash train_pseudo.sh goofy 7 1 noteach
+```
+
+Compare against the matching `TEACHER_ADAPTER=1` round already on disk.
+
+**Either outcome is useful, which is why it is worth running.**
+
+- If `noteach` matches, drop the adapter from the loop. The method loses a
+  moving part and the pipeline gets faster, with evidence for the cut.
+- If `noteach` is worse, there is a measured reason to keep the adapter in the
+  paper — as the **round-0 teacher**, which is a different and more defensible
+  claim than "adapter improves final accuracy", a claim the Goofy table
+  actually contradicts.
+
+**Report it with coverage, not only PCK.** A better teacher should raise the
+*number* of keypoints that survive the agreement filter, not just the accuracy
+of the survivors. Coverage is where the effect should appear first.
+
+---
+
 ## Non-experimental work, still required
 
 - [ ] **Related work** positioning against POMNet / CapeFormer (CAPE), TENT and

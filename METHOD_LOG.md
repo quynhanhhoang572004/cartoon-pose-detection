@@ -169,3 +169,71 @@ Phần self-training thì chưa chạy được:
 91 frame, sau lọc còn khoảng 20 — quá ít. Thêm nữa **33 frame chứa cả hai nhân
 vật**, mà pipeline pseudo-label giả định mỗi frame một nhân vật. Hai việc này là
 nội dung E0.
+
+---
+
+## 2026-12-06 · Chốt vị trí của TTA trong pipeline
+
+Không phải thay đổi code — là một kết luận về cách bố trí, rút ra từ bảng Goofy.
+Ghi lại vì nó quyết định phương pháp được kể như thế nào trong bài.
+
+### Kết luận
+
+**TTA là công cụ thu hẹp khoảng cách miền. Còn khoảng cách thì dùng, hết
+khoảng cách thì thôi.**
+
+Biến số quyết định **không phải** "vòng thứ mấy", mà là **model đã biết nhân
+vật đó đến đâu**. Hai quan sát độc lập cùng chỉ về kết luận này:
+
+- TTA trên nhân vật model **đã học** (Tom, Jerry, Bugs...) cho mức tăng **~0**
+- TTA trên Goofy ở round 0 cho **+0.085**, ở round 2 cho **âm trên cả bốn chỉ số**
+
+Khoảng cách lớn thì TTA cứu được. Khoảng cách đã bị self-training lấp thì 20
+bước gradient trên đúng 5 ảnh chỉ còn là overfit vào 5 frame đó.
+
+### TTA tính theo TỪNG NHÂN VẬT, không theo cả mô hình
+
+Cách hiểu "TTA chỉ dùng được lần đầu" là **sai**. Thêm một nhân vật mới chưa
+self-train thì TTA lại hữu ích, y như Goofy round 0.
+
+### Quy tắc quyết định
+
+```
+Nhân vật này có nhiều frame CHƯA NHÃN không?
+├─ Có    → self-train. Không TTA ở cuối.
+└─ Không → TTA. Đó là tất cả những gì có.
+```
+
+Mickey/Minnie đang ở nhánh dưới: 91 frame chưa nhãn, không đủ self-train. Với
+hai nhân vật này **TTA vẫn là công cụ đúng** — và chạy chúng cũng là một lần
+kiểm chứng lại quy tắc trên ở nhân vật khác Goofy.
+
+### TTA vẫn nằm trong pipeline, ở ba chỗ
+
+Đây là chỗ dễ hiểu nhầm thành "đã bỏ TTA". Không hề:
+
+1. **Thầy trước khi chấm nhãn** — `TEACHER_ADAPTER=1` là mặc định trong
+   `train_pseudo.sh:171`. Mỗi vòng, model được TTA **trước** khi đi gán nhãn
+   614 frame. Thầy giỏi hơn → nhãn sạch hơn. Đang chạy thật, mỗi vòng.
+2. **Nhánh dự phòng** cho nhân vật thiếu frame chưa nhãn (Mickey, Minnie).
+3. **Baseline so sánh** trong bài.
+
+Thứ duy nhất bị bỏ: **dán TTA vào sau khi đã self-train xong rồi mới
+inference** — đúng dòng `r2 + TTA`, dòng duy nhất đi lùi trong bảng.
+
+### Phát biểu đúng cho bài
+
+> *Self-training supersedes test-time adaptation; they do not compose.*
+
+**Không** phát biểu thành *"TTA chỉ dùng được một lần"* — quá rộng so với bằng
+chứng. Kết luận chỉ đúng trong phạm vi **cùng một miền**. Nếu 5 ảnh support mới
+đến từ phân bố khác hẳn (Goofy trong phim vẽ theo phong cách khác) thì về lý
+thuyết lại xuất hiện khoảng cách mới — nhưng dữ liệu hiện tại **không** cho
+thấy điều đó, nên đừng đưa vào bài.
+
+### Hai điều chưa kiểm chứng
+
+- **Confound.** r2 vừa có thêm kiến thức Goofy vừa có thêm epoch. Chưa loại trừ
+  được khả năng TTA tệ đi chỉ vì train lâu hơn. → **E2b**
+- **`TEACHER_ADAPTER` chưa bao giờ được A/B.** Mặc định bật, nhưng chưa ai đo
+  xem adapt thầy có đáng công không. → **E9**
