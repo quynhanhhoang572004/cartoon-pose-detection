@@ -31,3 +31,6 @@ server_data/
 *.fdb_latexmk
 *.synctex.gz
 paper/*.log
+
+# Kaggle upload staging folder, rebuilt by kaggle/pack_eval_data.sh
+up/
