@@ -237,3 +237,71 @@ thấy điều đó, nên đừng đưa vào bài.
   được khả năng TTA tệ đi chỉ vì train lâu hơn. → **E2b**
 - **`TEACHER_ADAPTER` chưa bao giờ được A/B.** Mặc định bật, nhưng chưa ai đo
   xem adapt thầy có đáng công không. → **E9**
+
+---
+
+## 2026-12-06 · TTA replicate trên Mickey và Minnie, và độ lợi tỉ lệ với khoảng cách miền
+
+Chạy `kaggle/eval_characters_cell.py` trên Kaggle, 5-shot, 10 trial, checkpoint
+`selftrain_r4/best_PCK_epoch_40.pth` (model chỉ train trên 5 nhân vật nguồn).
+Log: `tta_mickey.txt`, `tta_minnie.txt`. Bảng đầy đủ ở
+[EXPERIMENTS.md](EXPERIMENTS.md), mục E1.
+
+### Vì sao mục này nằm trong nhật ký phương pháp
+
+Không phải vì có thêm hai con số. Mà vì nó **trả lời một câu hỏi về bản chất của
+adapter** mà trước đây chỉ có lập luận, chưa có bằng chứng: adapter đang *thích
+nghi miền*, hay chỉ đang bù cho việc model train chưa đủ?
+
+| | PCK@0.05 base | delta của TTA |
+|---|---|---|
+| Goofy | 0.470 | +0.072 |
+| Minnie | 0.337 | +0.119 |
+| Mickey | 0.291 | +0.131 |
+
+**Đơn điệu ngược chiều, qua cả ba nhân vật**: base càng tệ (khoảng cách miền càng
+lớn) thì TTA ăn càng nhiều. Cộng với nhân vật nguồn — nơi cùng adapter đó chỉ cho
+~+0.001 ở @0.2 vì không còn khoảng cách nào để lấp — đây đúng là dấu hiệu của
+thích nghi. Nếu adapter chỉ bù under-training thì độ lợi phải *đều* ở mọi nhân
+vật, kể cả nhân vật nguồn.
+
+Ba điểm vẫn là ba điểm. Viết thành "xu hướng nhất quán", đừng viết thành quy luật.
+
+### Một ràng buộc mới cho cách báo cáo số
+
+Mickey có số joint được score **dao động 4–16/21** tùy 5 ảnh support rơi vào đâu,
+và điểm đi theo nó gần như tuyến tính (4 joint → 0.076 / 0.194 / 0.199; 15–16
+joint → 0.414 / 0.416). Đó là lý do spread của Mickey là ±0.102 còn Minnie chỉ
+±0.029 (joint của Minnie ổn định 10–18).
+
+Hệ quả bắt buộc: **PCK@0.05 có mask không so được giữa các nhân vật.** Mọi phát
+biểu so sánh chéo phải dùng **PCK@0.2** (spread ±0.068 / ±0.028), và mọi
+PCK@0.05 phải in `joints/21` bên cạnh. Không phải chuyện làm đẹp — bỏ cột đó đi
+là so hai đại lượng khác nhau.
+
+### Phát hiện phụ: LOO support loss dự đoán được độ khó của episode
+
+Ba draw tệ nhất của Mickey đúng là ba draw có LOO loss > 0.9 (0.99 → 0.194,
+1.01 → 0.076, 1.05 → 0.203); draw có loss thấp nhất 0.33 cho 0.414.
+
+Điều này đáng chú ý vì **LOO loss chỉ cần nhãn của support**, thứ người triển
+khai luôn có, và **không cần nhãn query**, thứ họ không bao giờ có. Nên nó là một
+đại lượng đo được tại thời điểm triển khai mà dự đoán được chất lượng.
+
+Và nó là *cùng một tín hiệu* mà cả phương pháp đang dựa vào: khi các support shot
+không dự đoán được nhau thì tập đó không mô tả nhân vật một cách đáng tin. Luận
+điểm "support-set redundancy là tín hiệu confidence" xuất hiện lần thứ ba — trong
+model (shot aggregation), ngoài model (lọc pseudo-label), và giờ ở mức *chọn ảnh
+nào để annotate*. → **E10**
+
+Phải loại một confound trước: LOO loss có thể chỉ là proxy cho số joint, thứ cũng
+tương quan với PCK. Kiểm trên Minnie, nơi số joint gần như không đổi.
+
+### Hai điều cần nhớ khi đọc lại
+
+- `preflight_character.py` **dự đúng**: 8.7 cho Mickey (thực 8.1), 12.4 cho
+  Minnie (thực 12.5). Công thức `sum(p_k ** shots)` dùng được để lên kế hoạch.
+- Mickey và Minnie annotate trên **cùng một pool frame** (support của cả hai đều
+  là `mickey_mouse_*.jpg`), và 33 frame chứa cả hai nhân vật. Ở đây vô hại vì
+  không train gì, nhưng hai cột **không phải hai mẫu độc lập**, và nó thành leak
+  thật khi bắt đầu self-training. → **E0**

@@ -81,6 +81,57 @@ Goofy's +0.148, the honest reading is that Goofy was favourable, not that the
 method failed — report all three and say so. If one of them *loses*, check the
 two-character contamination from E0 before concluding anything.
 
+### Done, 2026-12-06 — the base + TTA half (`kaggle/eval_characters_cell.py`)
+
+- [x] **Mickey (cat 6) and Minnie (cat 8), base + TTA, 10 trials.** Logs:
+      `tta_mickey.txt`, `tta_minnie.txt`. Self-training for these two is still
+      blocked on E0 (91 unlabelled frames), so only the top row of each 2×2 is
+      filled.
+
+| 5-shot, 10 trials | base PCK@0.05 | + TTA | paired delta | base PCK@0.2 | + TTA | joints/21 |
+|---|---|---|---|---|---|---|
+| Mickey | 0.291 ±0.102 | 0.422 ±0.105 | **+0.131 ±0.041** | 0.793 ±0.068 | 0.913 ±0.039 | 8.1 (4–16) |
+| Minnie | 0.337 ±0.029 | 0.456 ±0.033 | **+0.119 ±0.048** | 0.865 ±0.028 | 0.938 ±0.017 | 12.5 (10–18) |
+
+**TTA replicates on both.** With Goofy's 10-trial +0.072 that is n=3 unseen
+characters, every delta positive and outside its own spread.
+
+**The gain scales inversely with the base score, monotonically over all three** —
+and this is the strongest single argument that the adapter is doing *adaptation*
+rather than making up for under-training:
+
+| | base PCK@0.05 | TTA delta |
+|---|---|---|
+| Goofy | 0.470 | +0.072 |
+| Minnie | 0.337 | +0.119 |
+| Mickey | 0.291 | +0.131 |
+
+Three points is three points — present it as a consistent trend, not a fitted
+law. It is reinforced by the source characters, where the same adapter gives
+about +0.001 at @0.2 because there is no gap to close.
+
+**`preflight_character.py`'s joint-count estimate is validated.** It predicted
+8.7 for Mickey and 12.4 for Minnie against 8.1 and 12.5 observed. The
+`sum(p_k ** shots)` estimate can be trusted when planning a character.
+
+**Mickey's masked PCK is not comparable to Goofy's, and the table must say so.**
+Its scored-joint count swings 4–16 across draws, and the score tracks it almost
+linearly (4 joints → 0.076/0.194/0.199; 15–16 joints → 0.414/0.416), which is why
+its base spread is ±0.102 against Minnie's ±0.029. **Use PCK@0.2 for any
+cross-character claim** (spreads ±0.068 / ±0.028) and print `joints/21` beside
+every masked PCK@0.05.
+
+**New, free finding: the leave-one-out support loss predicts episode difficulty.**
+Mickey's three worst draws are exactly its three with LOO loss > 0.9 (0.99 →
+0.194, 1.01 → 0.076, 1.05 → 0.203), while its lowest, 0.33, gives 0.414. The
+loss is computable **without any labels on the query set**, so it can rank
+candidate support sets at deployment time. See E10.
+
+**Caveat to carry forward.** Mickey and Minnie are annotated on the *same* frame
+pool (both support sets are `mickey_mouse_*.jpg`), and 33 frames hold both
+characters. Harmless here — nothing is trained — but the two columns are not
+independent samples, and it becomes a real leak once self-training starts.
+
 ---
 
 ## E2 · Batch-norm-statistics baseline
@@ -330,6 +381,38 @@ of the survivors. Coverage is where the effect should appear first.
 
 ---
 
+## E10 · Choose the support set by leave-one-out loss
+
+**Where this came from.** Not planned — it fell out of E1. Mickey's ten draws
+split cleanly by their LOO support loss: the three above 0.9 are the three worst
+episodes (PCK@0.05 0.194 / 0.076 / 0.203) and the lowest, 0.33, is among the
+best (0.414). `test_tta.py` already prints the number.
+
+**Why it matters more than a tuning trick.** The LOO loss uses *only the support
+labels*, which the deployer has by definition, and no query labels, which they
+never have. So it is a quantity available at deployment that predicts how well
+the model will do on that character — and it is the same signal the rest of the
+method rests on: when the support shots fail to predict each other, the set is
+not a reliable description of the character. That is the thesis
+(support-set redundancy is a confidence signal) appearing a third time, now at
+the level of *which shots to annotate*.
+
+- [ ] **Quantify the correlation.** Across all 30 draws already logged for the
+      three characters, correlate LOO loss against masked PCK@0.05. Pearson and
+      Spearman; a scatter makes a good figure. Costs nothing — the numbers are
+      in `tta_*.txt`.
+- [ ] **Then test it as a selection rule.** Draw ~20 candidate 5-shot sets, pick
+      the one with the lowest LOO loss, and compare its PCK against the mean over
+      all 20. If it reliably beats the mean, "annotate 8 frames, keep the best 5"
+      is a free recommendation for practitioners.
+
+**Confound to rule out first.** LOO loss may be a proxy for nothing more than
+the scored-joint count, which also tracks PCK. Partial out `joints/21` before
+claiming the loss carries independent information — on Minnie, whose joint count
+barely moves, the correlation should survive if the effect is real.
+
+---
+
 ## Non-experimental work, still required
 
 - [ ] **Related work** positioning against POMNet / CapeFormer (CAPE), TENT and
@@ -349,17 +432,43 @@ of the survivors. Coverage is where the effect should appear first.
 
 ## Results table — fill in as they land
 
+**Two protocols, kept apart on purpose.** The frozen-split rows use
+`--trials 1 --seed 0`, which is the only valid protocol once a character has been
+self-trained (any other draw puts training images into the query set). The
+10-trial rows are means over fresh draws, valid only for a character with no
+self-training. **Never compare a number across the two blocks.**
+
+Frozen split, `--trials 1 --seed 0`:
+
 | Experiment | Goofy | Mickey | Minnie | Notes |
 |---|---|---|---|---|
 | Base PCK@0.05 | 0.435 | | | |
 | Base + adapter | 0.520 | | | |
-| Self-trained | 0.583 | | | |
-| Self-trained + adapter | 0.583 | | | |
+| Self-trained | 0.583 | — | — | Mickey/Minnie blocked on E0 |
+| Self-trained + adapter | 0.583 | — | — | |
 | Joints scored (of 21) | 7 | | | |
+
+10 trials, mean ± std, no self-training (E1, 2026-12-06):
+
+| Experiment | Goofy | Mickey | Minnie | Notes |
+|---|---|---|---|---|
+| Base PCK@0.05 | 0.470 | 0.291 ±0.102 | 0.337 ±0.029 | |
+| Base + adapter | 0.541 | 0.422 ±0.105 | 0.456 ±0.033 | |
+| Adapter delta, paired | +0.072 ±0.012 | +0.131 ±0.041 | +0.119 ±0.048 | scales with the gap |
+| Base PCK@0.2 | 0.876 | 0.793 ±0.068 | 0.865 ±0.028 | use this to compare characters |
+| Base + adapter, @0.2 | 0.920 | 0.913 ±0.039 | 0.938 ±0.017 | |
+| Joints scored (of 21) | ~7 | 8.1 (4–16) | 12.5 (10–18) | masked @0.05 is not comparable |
+
+Still open:
+
+| Experiment | Goofy | Mickey | Minnie | Notes |
+|---|---|---|---|---|
 | E2 stats-only baseline | | | | |
 | E5 HRNet-21 zero-shot | | | | |
 | E5 HRNet-21 + 5-shot FT | | | | |
 | Source-character PCK, before | | | | E4 |
 | Source-character PCK, after | | | | E4 |
+| E10 LOO-loss correlation | | | | data already in `tta_*.txt` |
 
-Single seed until E3 replaces every cell with `mean ± std`.
+Goofy's 10-trial column is the figure from the tuning sweep; re-run it under E3
+if the final checkpoint changes.
