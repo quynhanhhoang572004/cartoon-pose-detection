@@ -8,6 +8,11 @@
 # Each argument is <name>:<category_id>. The json is taken from
 # data/coco_<name>.json unless COCO_DIR says otherwise.
 #
+# Set UNLAB to also pack an unlabelled pool for self-training, which base+TTA
+# does not need but train_pseudo.sh does:
+#
+#   UNLAB=data/mickey_mouse/frames_other bash kaggle/pack_eval_data.sh mickey:6 minnie:8
+#
 # Then version the dataset -- do NOT create a new one, or the notebook ends up
 # pointing at a stale slug and the gallery fills with near-duplicates:
 #
@@ -26,6 +31,16 @@ SHOTS=${SHOTS:-5}
 
 [ $# -gt 0 ] || { echo "usage: $0 <name>:<cat> [<name>:<cat> ...]" >&2; exit 1; }
 [ -d "$IMGS" ] || { echo "missing image dir: $IMGS  (set IMGS=)" >&2; exit 1; }
+
+# Make every path absolute before using it. The preflight below runs from
+# PoseAnything_ours/, so a relative IMGS resolves against the wrong directory
+# there -- and the way it fails is the worst kind: preflight reports "59 image
+# files are missing" about images that are perfectly fine, which reads as a
+# broken dataset rather than a broken flag.
+IMGS=$(cd "$IMGS" && pwd)
+[ -n "${UNLAB:-}" ] && UNLAB=$(cd "$UNLAB" && pwd)
+case $COCO_DIR in /*) ;; *) COCO_DIR=$(cd "$COCO_DIR" && pwd) ;; esac
+case $OUT in /*) ;; *) OUT=$PWD/$OUT ;; esac
 
 rm -rf "$OUT"
 mkdir -p "$OUT/images"
@@ -50,6 +65,30 @@ for spec in "$@"; do
     cp "$src" "$OUT/"
     echo
 done
+
+# The unlabelled pool, if one was asked for. It must share no filename with
+# the annotated images: generate_pseudo.py would then pseudo-label a frame that
+# the evaluator also uses as a query, and the "held-out" score would be
+# measured on an image the model trained on. Checked, not assumed.
+if [ -n "${UNLAB:-}" ]; then
+    [ -d "$UNLAB" ] || { echo "missing unlabelled dir: $UNLAB" >&2; exit 1; }
+    mkdir -p "$OUT/unlabeled"
+    cp "$UNLAB"/*.jpg "$OUT/unlabeled/"
+    python - "$OUT" <<'PY'
+import os, sys
+out = sys.argv[1]
+lab = set(os.listdir(os.path.join(out, 'images')))
+unl = set(os.listdir(os.path.join(out, 'unlabeled')))
+both = lab & unl
+if both:
+    raise SystemExit('%d frames are in BOTH images/ and unlabeled/, first: %s\n'
+                     'Pseudo-labelling a query image invalidates the held-out '
+                     'score. Remove them from the unlabelled pool.'
+                     % (len(both), sorted(both)[:3]))
+print('unlabelled pool: %d frames, no overlap with the %d annotated' % (len(unl), len(lab)))
+PY
+    echo
+fi
 
 python - "$OUT" <<'PY'
 import json, os, sys
