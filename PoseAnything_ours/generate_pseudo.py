@@ -155,39 +155,47 @@ def bbox_from_pts(pts, W, H, pad=0.3):
 
 def filter_query(model, pool, prototypes, q_t, skeleton, a, rng, emb=None):
     """Run the support-ensemble (+ optional embedding) filter on ONE query.
-    Returns (mean_256 [21,2], visible [21] bool). `emb` overrides a.use_embedding."""
+    Returns (mean_256 [21,2], visible [21] bool, spread [21] px in 256-space).
+    `emb` overrides a.use_embedding."""
     use_emb = a.use_embedding if emb is None else emb
     eps_px = a.eps * 256.0
     preds = np.stack([predict(model, rng.sample(pool, a.shots), q_t, skeleton, a.device)
                       for _ in range(a.n_subsets)], 0)        # [N, 21, 2]
     mean = preds.mean(0)
-    visible = np.linalg.norm(preds - mean[None], axis=2).max(0) < eps_px   # tier 1
+    # How far the subsets disagree, per keypoint, in 256-px space. It is the
+    # filter's own criterion, so it costs nothing to also return it: a frame
+    # the subsets agree on tightly is a frame the teacher is sure about, and
+    # that is what a curriculum needs in order to rank frames rather than
+    # merely accept or reject them.
+    spread = np.linalg.norm(preds - mean[None], axis=2).max(0)   # [21]
+    visible = spread < eps_px                                 # tier 1
     if use_emb:
         qemb = query_embeddings(model, pool[0]['img'], q_t, mean / 256.0)
         cos = (qemb * prototypes).sum(-1).cpu().numpy()
         visible = visible & ((1.0 - cos) < a.emb_thresh)      # tier 2
-    return mean, visible
+    return mean, visible, spread
 
 
 def pseudo_for_frame(model, pool, prototypes, frame, preprocess, skeleton, a, rng):
     """Full per-frame pipeline. With 2-stage self-crop (default): a rough pass on
     the whole frame gives a character bbox, then the ensemble runs on the CROP
     (character fills the frame like at training) -> far better pseudo-labels on
-    raw unlabeled frames. Returns (pts_orig [21,2] in original px, visible [21])."""
+    raw unlabeled frames. Returns (pts_orig [21,2] in original px, visible [21],
+    spread [21] -- the subsets' disagreement, for ranking frames)."""
     H, W = frame.shape[:2]
     x0, y0, crop = 0, 0, frame
     if not a.single_stage:
         q0 = preprocess(frame).flip(0)[None].to(a.device)
-        m0, _ = filter_query(model, pool, prototypes, q0, skeleton, a, rng, emb=False)
+        m0, _, _ = filter_query(model, pool, prototypes, q0, skeleton, a, rng, emb=False)
         rough = pad_to_orig(m0, H, W)                         # rough keypoints, original px
         bx0, by0, bx1, by1 = bbox_from_pts(rough, W, H, pad=0.3)
         if bx1 - bx0 >= 5 and by1 - by0 >= 5:
             x0, y0, crop = bx0, by0, frame[by0:by1, bx0:bx1]
     ch, cw = crop.shape[:2]
     q_t = preprocess(crop).flip(0)[None].to(a.device)
-    mean, visible = filter_query(model, pool, prototypes, q_t, skeleton, a, rng)
+    mean, visible, spread = filter_query(model, pool, prototypes, q_t, skeleton, a, rng)
     pts = pad_to_orig(mean, ch, cw) + np.array([x0, y0])      # crop -> original px
-    return pts, visible
+    return pts, visible, spread
 
 
 def run_eval(model, pool, prototypes, skeleton, a, preprocess, rng):
@@ -204,7 +212,9 @@ def run_eval(model, pool, prototypes, skeleton, a, preprocess, rng):
         img = cv2.imread(str(Path(a.eval_img_dir) / id2name[an['image_id']]))
         if img is None:
             continue
-        pts, visible = pseudo_for_frame(model, pool, prototypes, img, preprocess, skeleton, a, rng)
+        # pseudo_for_frame returns (pts, visible, spread); run_eval does not
+        # rank frames, so the spread is dropped here.
+        pts, visible, _ = pseudo_for_frame(model, pool, prototypes, img, preprocess, skeleton, a, rng)
         gt = np.array(an['keypoints']).reshape(-1, 3)
         gxy, gv = gt[:, :2], gt[:, 2] > 0
         bb = an.get('bbox')
@@ -288,6 +298,20 @@ def main():
     if len(anns) < a.shots:
         raise SystemExit(f'need >= {a.shots} labeled support, have {len(anns)}')
     pool = build_support_pool(anns, a.support_img_dir, gen, data_cfg, preprocess, a.device)
+
+    # The filter only works if the N subsets can actually DIFFER. Subsets are
+    # drawn with rng.sample(pool, shots); when shots == len(pool) every draw
+    # returns the same images in a different order, and shot aggregation is
+    # permutation-invariant, so all N predictions come out identical, spread
+    # is 0 for every keypoint, and the filter silently keeps everything while
+    # reporting 100% coverage. Fail loudly instead.
+    if a.n_subsets > 1 and a.shots >= len(pool):
+        raise SystemExit(
+            f'--shots {a.shots} with a support pool of {len(pool)} makes every '
+            f'subset identical, so the agreement filter would keep everything.\n'
+            f'Use --shots < {len(pool)} (the pipeline uses 3 of 5), or pass '
+            f'--n-subsets 1 if you deliberately want no filtering.')
+
     skeleton = next(c['skeleton'] for c in coco['categories'] if c['id'] == a.category)
 
     prototypes = None
@@ -314,8 +338,8 @@ def main():
             continue
         H, W = q_img.shape[:2]
         # 2-stage self-crop + support-ensemble (+ embedding) filter
-        pts_orig, visible = pseudo_for_frame(model, pool, prototypes, q_img,
-                                             preprocess, skeleton, a, rng)
+        pts_orig, visible, spread = pseudo_for_frame(model, pool, prototypes, q_img,
+                                                     preprocess, skeleton, a, rng)
 
         if visible.sum() < a.min_visible:
             skipped += 1
@@ -348,7 +372,13 @@ def main():
         out_anns.append({'id': aid, 'image_id': iid, 'category_id': a.category,
                          'keypoints': kpts, 'num_keypoints': int(visible.sum()),
                          'bbox': [x1, y1, bw, bh], 'area': bw * bh, 'iscrowd': 0,
-                         'is_pseudo': 1})
+                         'is_pseudo': 1,
+                         # 1.0 = the subsets landed on the same pixel, 0.0 = they
+                         # only just scraped under --eps. merge_coco --rank-by
+                         # pseudo_score uses it to take the clearest frames first
+                         # instead of a random sample.
+                         'pseudo_score': float(
+                             1.0 - min(1.0, spread[visible].mean() / (a.eps * 256.0)))})
         iid += 1; aid += 1; kept += 1
 
     out = {'images': out_images, 'annotations': out_anns,
