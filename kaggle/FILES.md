@@ -79,7 +79,7 @@ Thứ tự: môi trường → (A) hoặc (B).
 | 1. môi trường | `.claude/skills/adapt-new-character/references/kaggle.md` | venv Python 3.11 | ~5 phút |
 | 2. clone | 4 dòng dưới đây | lấy repo (cần secret `GH_TOKEN`) | ~5 giây |
 | A | [`eval_characters_cell.py`](eval_characters_cell.py) | base + TTA, **không train** | ~1 h / 2 nhân vật |
-| B | [`run.sh`](run.sh) | self-training, **có train** | ~2 h / nhân vật / vòng (2 GPU) |
+| B | [`../train_pseudo.sh`](../train_pseudo.sh) | self-training, **có train** | ~2 h / nhân vật / vòng (2 GPU) |
 
 Cell môi trường phải chạy lại mỗi session: `/kaggle/temp` không sống qua session.
 
@@ -144,17 +144,20 @@ Ghi ra:
 Một dòng mỗi nhân vật:
 
 ```python
-!bash /kaggle/working/cartoon-pose-detection/kaggle/run.sh mickey 6 1 balanced
-!bash /kaggle/working/cartoon-pose-detection/kaggle/run.sh minnie 8 1 balanced
+!cd /kaggle/working/cartoon-pose-detection && bash train_pseudo.sh mickey 6 1 balanced
+!cd /kaggle/working/cartoon-pose-detection && bash train_pseudo.sh minnie 8 1 balanced
 ```
 
-Tham số là của [`../train_pseudo.sh`](../train_pseudo.sh): `<tên> <category>
-[số vòng] [variant]`. `run.sh` **không chứa logic self-training nào** — nó chỉ
-resolve đường dẫn Kaggle (khác server) và đếm GPU, rồi `exec train_pseudo.sh`.
-Mọi biến của `train_pseudo.sh` vẫn override được:
+**Cùng một script chạy ở mọi nơi.** `train_pseudo.sh` thấy `/kaggle/input` tồn
+tại thì tự tìm checkpoint, json và ảnh theo **tên file**, tự đếm GPU, tự bật
+`--no-validate`. Trên server thì không có `/kaggle/input` nên nó dùng đường dẫn
+server như cũ. Không có wrapper, không có bản sao đường dẫn nào để lệch nhau.
+
+Tham số: `<tên> <category> [số vòng] [variant]`. Mọi biến vẫn override được, và
+đặt biến nào thì phần tự-nhận-diện để yên biến đó:
 
 ```python
-!EPOCHS=10 bash /kaggle/working/cartoon-pose-detection/kaggle/run.sh mickey 6
+!cd /kaggle/working/cartoon-pose-detection && EPOCHS=10 bash train_pseudo.sh mickey 6
 ```
 
 Một vòng = fit adapter → pseudo-label 91 frame → lọc → trộn với nhãn thật →

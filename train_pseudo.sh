@@ -21,6 +21,72 @@ CAT=${2:-7}
 ROUNDS=${3:-1}
 VARIANT=${4:-}                       # "" or e.g. "balanced"; see MAX_PER_CAT
 
+# ---- Kaggle: fill in the defaults nobody should have to type ----
+# The only thing Kaggle changes is where the files are, so that is the only
+# thing handled here. A separate wrapper script was tried and removed: two
+# scripts that half-overlap is exactly what folding run_selftrain.sh into this
+# one was meant to stop, and a wrapper means the Kaggle path can drift from the
+# server path without anyone noticing.
+#
+# Everything below is a default. Set any of these yourself and this block
+# leaves it alone.
+KIN=${KIN:-/kaggle/input}            # also the test seam: point it anywhere
+if [ -d "$KIN" ] && [ -z "${ROOT:-}" ]; then
+  echo "=== Kaggle detected ($KIN), resolving inputs ==="
+  : "${ROOT:=$(cd "$(dirname "$0")" && pwd)}"
+  : "${OUT:=/kaggle/working/out}"
+  : "${PY:=/kaggle/temp/env/bin/python}"
+  # VAL_COCO points at a path that does not exist on purpose: that is how the
+  # training step below is told to pass --no-validate. The val split holds only
+  # the SOURCE characters, so it answers "did we forget them" (E4), not "did
+  # this character improve", and it is not in the attached data anyway.
+  : "${VAL_COCO:=/kaggle/working/no-val-on-kaggle}"
+  # Use every GPU the notebook was given. SPG below then drops to 1 so the
+  # EFFECTIVE batch stays 2 either way.
+  : "${GPUS:=$(nvidia-smi -L 2>/dev/null | wc -l)}"
+  [ "${GPUS:-0}" -ge 1 ] 2>/dev/null || GPUS=1
+  : "${PORT:=29501}"
+
+  # Pin the eval dataset when you know it; everything else is found by name.
+  KEVAL=${KEVAL:-$KIN/datasets/hoangngocquynhanh/mickey-minnie-eval}
+  [ -d "$KEVAL" ] || { echo "  note: $KEVAL not attached, searching $KIN"; KEVAL=$KIN; }
+
+  # Resolve by FILENAME, never by dataset slug: a slug changes when someone
+  # renames or re-versions a dataset, the filename does not. But refuse to
+  # guess silently when a name is in more than one place -- the merged training
+  # data carries mickey_mouse_*.jpg too, so first-hit-wins can point the eval
+  # images at the TRAINING copy and report a suspiciously good held-out score.
+  kfind () {  # kfind <filename> [root]
+    local hits n
+    hits=$(find "${2:-$KIN}" -name "$1" 2>/dev/null | sort) || true
+    [ -n "$hits" ] || { echo "NOT FOUND under ${2:-$KIN}: $1" >&2; exit 1; }
+    n=$(printf '%s\n' "$hits" | xargs -n1 dirname | sort -u | wc -l)
+    if [ "$n" -gt 1 ]; then
+      echo "  ! $1 is in $n folders:" >&2
+      printf '%s\n' "$hits" | xargs -n1 dirname | sort -u | sed 's/^/      /' >&2
+      echo "    -> using the first; set KEVAL to override" >&2
+    fi
+    printf '%s\n' "$hits" | head -1
+  }
+
+  : "${BASE:=$(kfind best_PCK_epoch_40.pth)}"
+  : "${CHR_IMGS:=$(dirname "$(kfind mickey_mouse_00078.jpg "$KEVAL")")}"
+  : "${UNLAB:=$(dirname "$CHR_IMGS")/unlabeled}"
+  : "${LBL_COCO:=$(kfind coco_train.json)}"
+  : "${EVAL_COCO:=$(kfind "coco_${NAME}.json" "$KEVAL")}"
+  # The training images sit beside coco_train.json, but the depth has moved
+  # between dataset versions.
+  if [ -z "${LBL_IMGS:-}" ]; then
+    LBL_IMGS=$(dirname "$LBL_COCO")/images/train
+    [ -n "$(find "$LBL_IMGS" -name '*.jpg' -print -quit 2>/dev/null)" ] || \
+      LBL_IMGS=$(find "$(dirname "$LBL_COCO")" -type d -name train 2>/dev/null | head -1)
+  fi
+  echo "  base $BASE"
+  echo "  labelled $CHR_IMGS | unlabelled $UNLAB"
+  echo "  real labels $LBL_COCO | train imgs $LBL_IMGS"
+  echo "  eval coco $EVAL_COCO | gpus $GPUS"
+fi
+
 # ---- defaults, each overridable from the environment ----
 # Every value below takes an env var, so the same script runs on the server and
 # on Kaggle (where /kaggle/input is read-only and the paths differ) without

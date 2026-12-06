@@ -93,3 +93,55 @@ The `models/` package extends MMPose via its registry system. Custom classes (`P
 
 ### Skeleton Representation
 Keypoint connectivity is passed as a list of index tuples (e.g., `[(0,1), (1,2)]`) in `img_metas` under `sample_skeleton` and `query_skeleton`. The Graph Transformer uses this to structure cross-keypoint attention in `PoseHead`.
+---
+
+## Conventions for this fork (carton/cartoon adaptation)
+
+These are rules, not descriptions. They exist because breaking each one has
+already cost real time on this project.
+
+### One entry point per task, at the repo root, that works everywhere
+
+The runnable scripts live at the **repo root** — `train_pseudo.sh`,
+`eval_character.sh`, `merge_coco.py` — not nested in a subdirectory. A nested
+path makes every call site longer for no benefit.
+
+**A script detects its environment; it does not get a wrapper.** When the same
+task has to run on the server and on Kaggle, the differences (where the data
+is, how many GPUs there are) go *inside* the one script behind a check like
+`[ -d "$KIN" ]`, as defaults that any explicit value overrides. Do not add a
+second script that resolves paths and calls the first.
+
+Two scripts that half-overlap is the failure mode this repo keeps hitting:
+`run_selftrain.sh` was folded into `train_pseudo.sh` for exactly this reason
+(commit `5bd869e`), and a `kaggle/run.sh` wrapper was added and removed the same
+day. The wrapper is always tempting and always wrong — it gives the Kaggle path
+somewhere to drift away from the server path without anyone noticing.
+
+Corollary: the notebook cell holds **no logic**. If a Kaggle cell is more than a
+couple of lines, the logic belongs in the repo script instead, where it is
+versioned and where a fix reaches every caller.
+
+### The character is always a parameter
+
+Never create `foo_<character>.py` or a config with a character's name in it.
+Extend the existing entry point so the next character costs one command. Adding
+a row to a map (`CANONICAL` in `merge_coco.py`, `CHARACTER_TO_CLASS` in
+`cvat2yolo_pose.py`) is data and is fine; adding a file is not.
+
+### Hold-out sets are enforced, never assumed
+
+"We did not add the query set to the inputs" is not a hold-out. Query frames
+reach training through other files — see the category-6 leak in `METHOD_LOG.md`.
+Exclude them explicitly (`merge_coco.py --exclude-images`) **and** assert the
+invariant on the artefact that will actually be trained on.
+
+A leak makes the number *better*, so it never announces itself. Any pipeline
+step that can admit a query frame needs a check that fails loudly.
+
+### Kaggle datasets are versioned, never recreated
+
+`kaggle datasets version -p up -m "<what changed>" --dir-mode zip`. A new
+dataset leaves the notebook pointing at a stale slug. Resolve inputs in code by
+**filename**, never by slug, and refuse to guess when a filename appears in more
+than one attached dataset.
