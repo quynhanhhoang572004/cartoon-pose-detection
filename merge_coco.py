@@ -25,27 +25,51 @@ CANONICAL = {
 }
 
 
-def merge(inputs, out_path, max_per_cat=None, seed=0, rank_by=None):
-    id2name_canon = {v: k for k, v in CANONICAL.items()}
+def _file_names(path):
+    """The file_names a COCO json mentions, for use as an exclusion list."""
+    d = json.load(open(path, encoding="utf-8"))
+    return {im["file_name"] for im in d["images"]}
+
+
+def merge(inputs, out_path, max_per_cat=None, seed=0, rank_by=None,
+          exclude_images=(), exclude_category=()):
+    # Everything below is keyed by the CANONICAL ID, never by a category name.
+    # Names are aliases -- CANONICAL maps both "mickey_mouse" and "mickey" to 6,
+    # and the inputs disagree about which to use (the old mixed file says
+    # mickey_mouse, data/coco_mickey.json says mickey). Keying by name let the
+    # same character count as two, which emitted two categories with id 6 in the
+    # uncapped path and crashed with KeyError in the capped one, because the
+    # post-cap recount used a different alias than the metadata lookup.
     categories, seen_files = [], {}
     images, annotations = [], []
     next_img_id, next_ann_id = 1, 1
-    per_cat = Counter()
+    per_cat = Counter()          # canonical id -> annotation count
 
-    # build the canonical category list once (only those that appear)
-    used_names = set()
+    # Images to keep out, by file_name. This is how the query set is held out:
+    # a character's query frames must never reach training, and NOT adding
+    # query.json to the inputs is not enough -- the frames also arrive through
+    # the merged training json, where they may carry an annotation under another
+    # category (the old mixed mickey_mouse set covers every Mickey and Minnie
+    # frame under category 6). Dropping by file_name catches every route in.
+    excluded = set()
+    for path in exclude_images:
+        excluded |= _file_names(path)
+    if excluded:
+        print(f"  [holdout] {len(excluded)} file_names excluded from the merge")
 
+    exclude_category = set(exclude_category)
+    dropped_cat = Counter()
+    skipped_imgs = 0
     for path in inputs:
         d = json.load(open(path, encoding="utf-8"))
         local_id2name = {c["id"]: c["name"] for c in d["categories"]}
-        # keep skeleton/keypoints metadata from the first file that defines a name
-        for c in d["categories"]:
-            if c["name"] not in used_names and c["name"] in CANONICAL:
-                used_names.add(c["name"])
 
         img_remap = {}
         for im in d["images"]:
             fn = im["file_name"]
+            if fn in excluded:
+                skipped_imgs += 1
+                continue
             if fn in seen_files:
                 print(f"  ! duplicate file_name across inputs: {fn} (from {path})")
             seen_files[fn] = path
@@ -56,17 +80,38 @@ def merge(inputs, out_path, max_per_cat=None, seed=0, rank_by=None):
             images.append(new)
 
         for an in d["annotations"]:
+            if an["image_id"] not in img_remap:
+                continue                       # its image was excluded above
             name = local_id2name[an["category_id"]]
             if name not in CANONICAL:
                 print(f"  ! unknown category '{name}' skipped")
                 continue
+            cid = CANONICAL[name]
+            if cid in exclude_category:
+                dropped_cat[cid] += 1
+                continue
             new = dict(an)
             new["id"] = next_ann_id
             new["image_id"] = img_remap[an["image_id"]]
-            new["category_id"] = CANONICAL[name]
+            new["category_id"] = cid
             next_ann_id += 1
             annotations.append(new)
-            per_cat[name] += 1
+            per_cat[cid] += 1
+
+    if skipped_imgs:
+        print(f"  [holdout] dropped {skipped_imgs} image entries and their annotations")
+    for cid, n in sorted(dropped_cat.items()):
+        print(f"  [exclude-category] dropped {n} annotations of category {cid}")
+    # An image whose only annotations were dropped is now unreferenced. Leaving
+    # it in is not fatal, but it inflates the image count and makes a later
+    # "images vs annotations" sanity check read wrong.
+    if dropped_cat:
+        used = {an["image_id"] for an in annotations}
+        before = len(images)
+        images = [im for im in images if im["id"] in used]
+        if before != len(images):
+            print(f"  [exclude-category] dropped {before - len(images)} images "
+                  f"left with no annotations")
 
     # optional balancing: cap each category to at most max_per_cat annotations
     if max_per_cat:
@@ -99,22 +144,29 @@ def merge(inputs, out_path, max_per_cat=None, seed=0, rank_by=None):
         annotations = [an for i, an in enumerate(annotations) if i in keep]
         kept_imgs = {an["image_id"] for an in annotations}
         images = [im for im in images if im["id"] in kept_imgs]
-        per_cat = Counter(id2name_canon[an["category_id"]] for an in annotations)
+        per_cat = Counter(an["category_id"] for an in annotations)
         print(f"  [balanced] capped each character to <= {max_per_cat} annotations"
               + (f", ranked by {rank_by}" if rank_by else ", sampled at random"))
 
-    # rebuild categories in canonical id order, reusing metadata from inputs
-    meta_by_name = {}
+    # Rebuild categories in canonical id order, reusing metadata from the inputs.
+    # Keyed by id: an input may call category 6 "mickey_mouse" or "mickey", and
+    # either one carries the same 21 keypoints and skeleton.
+    meta_by_id = {}
     for path in inputs:
         d = json.load(open(path, encoding="utf-8"))
         for c in d["categories"]:
-            meta_by_name.setdefault(c["name"], c)
+            if c["name"] in CANONICAL:
+                meta_by_id.setdefault(CANONICAL[c["name"]], c)
     # only emit categories that actually have annotations (avoid empty-cat crash)
-    surviving = sorted(set(per_cat), key=lambda n: CANONICAL[n])
-    for name in surviving:
-        src = meta_by_name[name]
+    for cid in sorted(per_cat):
+        src = meta_by_id.get(cid)
+        if src is None:
+            raise SystemExit(
+                f"category id {cid} has annotations but no input declares it in "
+                f"'categories'. The graph decoder needs its skeleton, so this "
+                f"cannot be filled in with a default.")
         categories.append({
-            "id": CANONICAL[name], "name": name,
+            "id": cid, "name": src["name"],
             "supercategory": src.get("supercategory", "cartoon"),
             "keypoints": src.get("keypoints", []),
             "skeleton": src.get("skeleton", []),
@@ -125,11 +177,13 @@ def merge(inputs, out_path, max_per_cat=None, seed=0, rank_by=None):
     json.dump({"images": images, "annotations": annotations,
                "categories": categories}, open(out_path, "w", encoding="utf-8"))
 
+    name_by_id = {c["id"]: c["name"] for c in categories}
     print(f"[done] {out_path}")
     print(f"  images={len(images)}  annotations={len(annotations)}  "
           f"categories={len(categories)}")
-    print("  category ids:", {c["id"]: c["name"] for c in categories})
-    print("  instances per character:", dict(per_cat))
+    print("  category ids:", name_by_id)
+    print("  instances per character:",
+          {name_by_id[cid]: n for cid, n in sorted(per_cat.items())})
 
 
 if __name__ == "__main__":
@@ -142,6 +196,25 @@ if __name__ == "__main__":
                     help="when capping with --max-per-cat, keep hand labels first "
                          "and then the pseudo-labels with the highest FIELD "
                          "(e.g. pseudo_score) instead of a random sample")
+    ap.add_argument("--exclude-images", action="append", default=[],
+                    metavar="JSON",
+                    help="drop every image this COCO json names, and its "
+                         "annotations, from the merge. Pass the query split "
+                         "here: query frames must not reach training by ANY "
+                         "route, and leaving query.json out of the inputs does "
+                         "not stop them arriving through another input that "
+                         "annotates the same frame. Repeatable.")
+    ap.add_argument("--exclude-category", action="append", type=int, default=[],
+                    metavar="ID",
+                    help="drop every annotation of this canonical category id, "
+                         "from every input. Use it when REBUILDING the merged "
+                         "training set to remove annotations that newer files "
+                         "have superseded -- category 6 in this project still "
+                         "holds the old mixed 'mickey_mouse' set, where Minnie "
+                         "is labelled as Mickey, now replaced by mickey=6 and "
+                         "minnie=8. Do NOT pass it in train_pseudo.sh: the "
+                         "target character's support labels are that category.")
     ap.add_argument("inputs", nargs="+", help="COCO jsons to merge")
     a = ap.parse_args()
-    merge(a.inputs, a.out, a.max_per_cat, a.seed, a.rank_by)
+    merge(a.inputs, a.out, a.max_per_cat, a.seed, a.rank_by,
+          a.exclude_images, a.exclude_category)

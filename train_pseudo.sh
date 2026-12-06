@@ -185,7 +185,17 @@ for r in $(seq 1 "$ROUNDS"); do
     --support-coco "$SUP" --support-img-dir "$CHR_IMGS" --category "$CAT" \
     --unlabeled-dir "$UNLAB" --out "$PSEUDO" $FILTER | tail -3
 
-  echo "--- c) merge ---"   # query.json is deliberately NOT merged in
+  # c) merge. query.json is not an input -- and that alone is NOT enough, which
+  #    is why --exclude-images is passed too.
+  #
+  #    The query frames also arrive through $LBL_COCO. The merged training json
+  #    still carries the OLD mixed annotations for this footage: 102 objects
+  #    under category 6 "mickey_mouse", covering every Mickey AND Minnie frame,
+  #    from before the two were split into 6 and 8. Training Mickey samples
+  #    category 6, so without the exclusion the model trains on exactly the
+  #    images it is then measured on, and the round reports a large gain that
+  #    means nothing. Nothing downstream would notice.
+  echo "--- c) merge (holding out $(basename "$ADAPT")/query.json) ---"
   CAP=$MAX_PER_CAT
   if [ -n "$CURRICULUM" ]; then
     # the r-th entry, or the last one once the rounds outrun the schedule
@@ -193,8 +203,22 @@ for r in $(seq 1 "$ROUNDS"); do
     echo "    curriculum round $r: at most $CAP per character, best first"
   fi
   "$PY" "$ROOT/merge_coco.py" --out "$MERGED" \
+    --exclude-images "$ADAPT/query.json" \
     ${CAP:+--max-per-cat $CAP --rank-by $RANK_BY} \
-    "$LBL_COCO" "$SUP" "$PSEUDO" | tail -3
+    "$LBL_COCO" "$SUP" "$PSEUDO" | tail -5
+
+  # Belt and braces: assert the invariant on the file that will actually be
+  # trained on, rather than trusting the flag above to have been passed.
+  "$PY" - "$MERGED" "$ADAPT/query.json" <<'PYCHECK'
+import json, sys
+train = {i['file_name'] for i in json.load(open(sys.argv[1], encoding='utf-8'))['images']}
+query = {i['file_name'] for i in json.load(open(sys.argv[2], encoding='utf-8'))['images']}
+leak = train & query
+if leak:
+    raise SystemExit('LEAK: %d query frames are in the training json, first: %s'
+                     % (len(leak), sorted(leak)[:5]))
+print('  [holdout] verified: none of the %d query frames are in training' % len(query))
+PYCHECK
 
   # d) train on from the previous round's weights (CUMULATIVE=1, the default)
   #    or restart from the base each round (CUMULATIVE=0).

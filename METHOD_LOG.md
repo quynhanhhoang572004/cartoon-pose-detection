@@ -240,6 +240,90 @@ thấy điều đó, nên đừng đưa vào bài.
 
 ---
 
+## 2026-12-06 · Leak: ảnh query lọt vào tập train qua `coco_train.json`
+
+**Kết quả `measure_mickey_balanced_r1.txt` của lần chạy self-training đầu tiên
+không dùng được.** Phải chạy lại sau khi đã fix. Minnie không bị (xem dưới).
+
+### Cơ chế
+
+`data/coco_mickey_mouse.json` là file nhãn **cũ**: 102 annotation, toàn bộ dưới
+category 6 tên `mickey_mouse`, phủ **cả 69 frame** của cả Mickey và Minnie — từ
+thời hai nhân vật chưa tách. Nó đã được thay bằng `coco_mickey.json` (59, cat 6)
+và `coco_minnie.json` (43, cat 8), nhưng **vẫn còn nằm trong
+`data/merged/coco_train.json`**.
+
+`train_pseudo.sh` trộn `$LBL_COCO` (= `coco_train.json`) + `support.json` +
+pseudo-label. Comment trong script ghi "query.json is deliberately NOT merged
+in" — đúng, nhưng **không đủ**: ảnh query vẫn vào bằng đường khác, qua
+`coco_train.json`, nơi chúng mang annotation cat-6 cũ.
+
+Với Mickey, `valid_class_ids=[1,2,3,4,5,6]` → category 6 **được sample** → model
+train trên đúng những ảnh sau đó dùng để đo. Dựng lại bằng data thật:
+**38/38 ảnh query lọt vào tập train.**
+
+Tệ thêm một tầng: annotation cat-6 cũ gồm cả 43 figure **Minnie** bị gán là
+`mickey_mouse`. Nên Mickey còn học "Minnie cũng là Mickey". Đây đúng là lý do
+`train_merged.py` đặt `VALID_CLASS_IDS = [1,2,3,4,5]`, loại cat 6 khi train base
+— nhưng lý do đó không được mang theo sang self-training.
+
+**Minnie thoát.** `valid_class_ids=[1,2,3,4,5,8]` không có 6, nên annotation
+cat-6 có trong json nhưng không bao giờ được sample. Lần chạy Minnie chết vì lỗi
+khác (xem dưới), không phải vì leak.
+
+### Vì sao nó im lặng
+
+Không có gì phía sau phát hiện được. Training chạy xong, log trông khỏe, và số
+đo *cao hơn* — leak làm kết quả **đẹp ra**, nên nó không tự báo. Dấu hiệu duy
+nhất là dòng `! duplicate file_name across inputs`, in ra giữa hàng trăm dòng
+warning của mmcv và không nói gì về hậu quả.
+
+### Sửa
+
+Hai lớp, trong [merge_coco.py](merge_coco.py) và [train_pseudo.sh](train_pseudo.sh):
+
+1. `--exclude-images query.json` — bỏ mọi ảnh mà query split nhắc tới, **từ mọi
+   input**, kèm annotation của nó. Chặn theo `file_name` nên bắt được mọi đường
+   vào, không phụ thuộc annotation đó thuộc category nào.
+2. Sau merge, assert thẳng trên file sắp được train: giao của `file_name` giữa
+   tập train và query phải rỗng, không thì dừng. Kiểm tra trên *kết quả*, không
+   tin vào việc flag đã được truyền đúng.
+
+Thêm `--exclude-category ID` để dọn gốc: `coco_train.json` nên được build lại
+**không có** cat 6 cũ, vì nó đã bị thay thế. Không dùng flag này trong
+`train_pseudo.sh` — nhãn support của nhân vật đích chính là category đó.
+
+### Bài học chung, đáng ghi vào bài
+
+Một tập holdout không được định nghĩa bằng "chúng ta không thêm nó vào", mà phải
+bằng "chúng ta chủ động loại nó ra, và kiểm lại". Dữ liệu cũ bị thay thế nhưng
+chưa xóa là đường leak kinh điển, và nó luôn làm số đẹp hơn.
+
+---
+
+## 2026-12-06 · `merge_coco.py` crash vì alias tên nhân vật
+
+`KeyError: 'mickey'` tại bước merge của Minnie.
+
+`CANONICAL` map **cả hai** `"mickey_mouse"` và `"mickey"` về id 6. Hàm
+`merge()` khi đó dùng *tên* làm khóa ở hai chỗ mà hai chỗ chọn alias khác nhau:
+
+- trước khi cap: `per_cat[name]` dùng tên **trong input** (`mickey_mouse`)
+- sau khi cap: `per_cat = Counter(id2name_canon[...])`, mà `id2name_canon` là
+  dict comprehension nghịch đảo nên với id 6 nó giữ entry **cuối** → `mickey`
+- `meta_by_name` lại dùng tên trong input → không có khóa `mickey` → KeyError
+
+Mickey chạy được chỉ vì input của nó có `coco_mickey.json` khai category 6 tên
+`mickey`. Minnie không có file nào khai cat 6 là `mickey`, nên crash.
+
+**Sửa: khóa mọi thứ bằng canonical ID, không bao giờ bằng tên.** Tên là alias;
+id là thứ dataset thật sự dùng.
+
+Đường đi không cap cũng sai theo cùng nguyên nhân, chỉ là không crash: nó phát
+ra **hai** category cùng id 6 (`mickey_mouse` và `mickey`) trong json output.
+
+---
+
 ## 2026-12-06 · TTA replicate trên Mickey và Minnie, và độ lợi tỉ lệ với khoảng cách miền
 
 Chạy `kaggle/eval_characters_cell.py` trên Kaggle, 5-shot, 10 trial, checkpoint
