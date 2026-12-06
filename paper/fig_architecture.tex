@@ -176,8 +176,14 @@
   \draw[qarr] (bb.south east) to[out=-30,in=180] (fq.west);
 
   % ================= aggregation (ours) =================
-  \node[ours, minimum width=2.2cm, minimum height=1.5cm]
-       (agg) at (8.4,1.6) {aggregate\\over $K$ shots $\bigstar$\\[1pt]\scriptsize $21\times 768$};
+  % The scorer sees each shot AND its deviation from the set mean, so it can
+  % tell an outlier shot from a typical one. That is the same signal the
+  % pseudo-label filter uses below, which is why the figure marks both.
+  \node[ours, minimum width=2.5cm, minimum height=1.85cm]
+       (agg) at (8.5,1.6)
+       {set-aware\\shot attention $\bigstar$\\[2pt]
+        \scriptsize$[\,e_k,\; e_k-\bar{e}\,]\mapsto w_k$\\[1pt]
+        \scriptsize$21\times 768$};
   \draw[sarr] (fs.east) -- (agg.west);
 
   % ================= encoder =================
@@ -205,7 +211,7 @@
   % ================= decoder =================
   \node[mod, fill=decfill, draw=decline, minimum width=2.2cm, minimum height=4.8cm]
        (dec) at (16.8,-0.15) {Graph\\Transformer\\Decoder $\times 3$};
-  \draw[karr] (prop.east) to[out=0,in=140] node[elab, below, pos=0.45] {initial $x,y$} (dec.north west);
+  \draw[karr] (prop.east) to[out=0,in=140] node[elab, pos=0.50, below=2pt, xshift=2pt, inner sep=1pt] {$x_0,y_0$} (dec.north west);
   \draw[qarr] (enc.east)  to[out=0,in=180] node[elab, above, pos=0.5] {query features} (dec.west);
   \draw[oarr] (adj.east)  to[out=0,in=215] (dec.south west);
 
@@ -226,7 +232,7 @@
 
   % ================= self-training round (ours) =================
   \node[ours, minimum height=0.8cm, minimum width=2.8cm, font=\scriptsize]
-       (st1) at (8.0,-6.7) {614 unlabelled frames};
+       (st1) at (8.0,-6.7) {$M$ unlabelled frames};
   \node[ours, minimum height=0.8cm, minimum width=3.4cm, right=5mm of st1,
         font=\scriptsize] (st2)
        {agreement filter $\bigstar$\\[-1pt]$N$ resampled support subsets};
@@ -253,10 +259,14 @@ annotated support frames (green) and from the unlabelled query (blue). Support f
 sampled at the $21$ annotated pixels and aggregated across the $K$ shots into keypoint
 prototypes; a transformer encoder refines both streams; a similarity proposal generator supplies
 initial coordinates and the skeleton adjacency matrix supplies the graph, and a graph transformer
-decoder predicts the pose. $\bigstar$ marks our contributions: the test-time adapter on the
-backbone's normalisation affines, the aggregation over shots, the SupCon loss on the prototypes,
-and the self-training round that pseudo-labels unlabelled frames through a support-ensemble
-agreement filter. Dashed red terms are losses; all are used during training except the adapter's,
+decoder predicts the pose. $\bigstar$ marks our contributions, which share one principle:
+\emph{the redundancy among the support shots is a confidence signal}. We read it inside the
+model, where a set-aware scorer weights each shot by how far its embedding $e_k$ departs from
+the mean $\bar{e}$ of the shots that are visible, so an outlier shot cannot drag the prototype;
+and outside it, where the self-training round keeps only the pseudo-labels that independently
+drawn support subsets agree on. The remaining two marks are the test-time adapter on the
+backbone's normalisation affines and the SupCon loss that separates keypoint identities in
+prototype space. Dashed red terms are losses; all are used during training except the adapter's,
 which is fitted at inference on the support set alone. Everything unmarked is
 PoseAnything.}
 \label{fig:architecture}
