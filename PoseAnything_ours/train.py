@@ -25,8 +25,19 @@ def parse_args():
     parser.add_argument('--work-dir', default=None, help='the dir to save logs and models')
     parser.add_argument(
         '--resume-from', help='the checkpoint file to resume from')
+    # OPT-IN, and deliberately so. This used to be `type=bool, default=True`,
+    # which is wrong twice over. argparse's `type=bool` runs bool() on the
+    # string, so even `--auto-resume False` is True -- the flag could not be
+    # turned off. And defaulting to on means re-running a finished run silently
+    # resumes it: the runner loads latest.pth, sees epoch 20 of 20 already done,
+    # trains ZERO iterations, and the pipeline then measures the OLD weights and
+    # reports them as the new round. That cost a Mickey round, which came back
+    # at PCK@0.2 0.989 -- the previous, leaking checkpoint's score.
     parser.add_argument(
-        '--auto-resume', type=bool, default=True, help='automatically detect the latest checkpoint in word dir and resume from it.')
+        '--auto-resume', action='store_true',
+        help='resume from latest.pth in the work dir if one is there. Off by '
+             'default: with it on, re-running a finished run trains nothing '
+             'and silently re-measures the old checkpoint.')
     parser.add_argument(
         '--no-validate',
         action='store_true',

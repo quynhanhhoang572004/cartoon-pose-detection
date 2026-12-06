@@ -360,6 +360,22 @@ PYCHECK
   #    mistakes round after round. That is what the per-round measurement and
   #    the regression stop below are for.
   echo "--- d) train ($EPOCHS epochs) ---"
+  # A work dir left over from an earlier attempt at this same round must not be
+  # trained into. mmpose would resume from its latest.pth, find the epoch budget
+  # already spent, train ZERO iterations, and the measure step below would then
+  # report that OLD checkpoint as this round's result -- a silent no-op that
+  # looks like a finished round. It happened: a Mickey round came back at
+  # PCK@0.2 0.989, which was the previous, leaking checkpoint's score.
+  #
+  # Archive rather than delete: a stale round may still be the only copy of a
+  # result, and this script is not the place to destroy one.
+  if [ -e "$WORK/latest.pth" ]; then
+    STALE=$WORK.stale.$(date +%Y%m%d-%H%M%S)
+    echo "    !! $WORK already holds a finished run."
+    echo "    !! moving it to $STALE so this round trains from scratch."
+    mv "$WORK" "$STALE"
+  fi
+  TRAIN_T0=$(date +%s)
   [ "$CUMULATIVE" = "1" ] && START=$CKPT || START=$BASE
   echo "    starting from: $START"
   CFG_OPTS=(load_from="$START" total_epochs=$EPOCHS
@@ -382,6 +398,16 @@ PYCHECK
   fi
 
   echo "--- e) measure round $r ---"
+  # Prove training actually happened before trusting the number. Resuming a
+  # finished run, a crash the launcher swallowed, or a wrong work dir all end
+  # here with a checkpoint that predates this round, and the measurement would
+  # report it as a result.
+  [ -e "$WORK/latest.pth" ] || { echo "!! no $WORK/latest.pth -- training produced nothing"; exit 1; }
+  if [ "$(stat -c %Y "$WORK/latest.pth" 2>/dev/null || echo 0)" -lt "$TRAIN_T0" ]; then
+    echo "!! $WORK/latest.pth is OLDER than this round's training step."
+    echo "!! Training was a no-op, so measuring it would report stale weights."
+    exit 1
+  fi
   measure "$WORK/latest.pth" "$OUT/measure_${TAG}_r$r.txt"
 
   # Stop if this round went backwards. Training on compounds whatever the
