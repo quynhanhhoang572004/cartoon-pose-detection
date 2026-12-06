@@ -3,7 +3,10 @@
 # Flip the two knobs below and rerun to compare, everything else identical:
 #   KEYPOINT_AGG : 'mean'      -> stock PoseAnything baseline
 #                  'weighted'  -> param-free, energy/visibility weighted
-#                  'attn'      -> learnable attention over shots (our method)
+#                  'attn'      -> learnable attention over shots
+#                  'attn_set'  -> 'attn' + the shot's deviation from the other
+#                                 shots, so the scorer can spot an outlier
+#                                 (our method; see head.py)
 #   NUM_SHOTS    : 1 / 5 / 10 / 20  (aggregation only matters when > 1)
 #
 # Suggested runs (leave everything else fixed):

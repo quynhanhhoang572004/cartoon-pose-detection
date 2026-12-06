@@ -94,8 +94,20 @@ class PoseHead(nn.Module):
         #                 heatmap energy (a visibility/confidence proxy).   #
         #    'attn'     : learnable attention over shots, invisible-keypoint#
         #                 shots masked out before the softmax (our method). #
+        #    'attn_set' : 'attn', but the scorer also sees how far the shot #
+        #                 DEVIATES from the other shots -- see below.       #
+        #                                                                   #
+        #  Why 'attn_set' exists. 'attn' scores each shot from its own       #
+        #  embedding alone, so it can learn "this feature looks reliable"    #
+        #  but it CANNOT see that a shot disagrees with the other K-1. Yet   #
+        #  disagreement across shots is exactly the confidence signal the    #
+        #  pseudo-label filter in generate_pseudo.py runs on. 'attn_set'     #
+        #  feeds the scorer [emb, emb - masked_mean(emb)], so the same       #
+        #  principle -- support-set redundancy is a confidence signal -- is  #
+        #  applied INSIDE the model as well as outside it. Cost: one extra   #
+        #  in_channels-wide row in a single Linear.                          #
         # ============================================================== #
-        assert keypoint_agg in ('mean', 'weighted', 'attn')
+        assert keypoint_agg in ('mean', 'weighted', 'attn', 'attn_set')
         self.keypoint_agg = keypoint_agg
         # ============================================================== #
         #  OUR CONTRIBUTION (3): keypoint-identity contrastive embedding   #
@@ -136,8 +148,12 @@ class PoseHead(nn.Module):
         # Scores each shot's per-keypoint embedding; a softmax over shots turns
         # these scores into the aggregation weights. ~in_channels params only,
         # so it stays safe in the 20-image few-shot regime.
-        if self.keypoint_agg == 'attn':
-            self.shot_attn = Linear(self.in_channels, 1)
+        # 'attn_set' feeds [emb, emb - masked_mean] and so needs twice the
+        # input width. Everything else about the layer is unchanged, which
+        # keeps the two variants directly comparable.
+        if self.keypoint_agg in ('attn', 'attn_set'):
+            scorer_in = self.in_channels * (2 if self.keypoint_agg == 'attn_set' else 1)
+            self.shot_attn = Linear(scorer_in, 1)
         # Instantiate the proposal generator and subsequent keypoint branch.
         kpt_branch = TokenDecodeMLP(
             in_channels=self.embed_dims, hidden_channels=self.embed_dims)
@@ -174,7 +190,7 @@ class PoseHead(nn.Module):
         # The new arch therefore BEGINS identical to the pretrained baseline
         # (minus occluded shots) and only learns to deviate during training.
         # This stabilizes fine-tuning and makes the old-vs-new A/B clean.
-        if self.keypoint_agg == 'attn':
+        if self.keypoint_agg in ('attn', 'attn_set'):
             nn.init.constant_(self.shot_attn.weight, 0)
             nn.init.constant_(self.shot_attn.bias, 0)
 
@@ -209,9 +225,25 @@ class PoseHead(nn.Module):
             w = energy / (energy.sum(0, keepdim=True) + 1e-8)
             return (emb * w.unsqueeze(-1)).sum(0)
 
-        # 'attn': learnable score per shot, with invisible shots masked out.
-        score = self.shot_attn(emb).squeeze(-1)             # [K, bs, num_kpt]
-        score = score.masked_fill(energy < 1e-6, float('-inf'))
+        # 'attn' / 'attn_set': learnable score per shot, invisible shots masked.
+        vis = energy >= 1e-6                                # [K, bs, num_kpt]
+
+        if self.keypoint_agg == 'attn_set':
+            # What the scorer is shown: the shot itself AND how far it sits
+            # from the other shots. Without the second half the scorer sees
+            # one shot at a time and cannot recognise an outlier at all.
+            #
+            # The reference is the mean over VISIBLE shots only. Using the
+            # plain mean would let a shot whose keypoint is occluded (and
+            # whose embedding is therefore meaningless) drag the reference,
+            # which would make every other shot look like the outlier.
+            w = vis.unsqueeze(-1).to(emb.dtype)             # [K, bs, num_kpt, 1]
+            mu = (emb * w).sum(0, keepdim=True) / w.sum(0, keepdim=True).clamp(min=1.0)
+            score = self.shot_attn(torch.cat([emb, emb - mu], dim=-1)).squeeze(-1)
+        else:
+            score = self.shot_attn(emb).squeeze(-1)         # [K, bs, num_kpt]
+
+        score = score.masked_fill(~vis, float('-inf'))
         attn = torch.softmax(score, dim=0)
         # guard: a keypoint invisible in *every* shot yields all -inf -> nan.
         attn = torch.nan_to_num(attn, nan=0.0)
