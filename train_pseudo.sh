@@ -151,9 +151,39 @@ SUP=$ADAPT/support.json
 IDS="[1,2,3,4,5,$CAT]"
 
 echo "=== 0. checks ==="
+# Print every resolved path, always, whatever set it. "Does the file exist" is
+# the weaker half of the question -- a path can exist and still be the wrong
+# file, and then the failure surfaces three steps later as something unrelated
+# ("category 6 has 0 labelled images") with no way to tell which input was wrong.
+printf '  %-11s %s\n' \
+  base "$BASE" \
+  'real lbls' "$LBL_COCO" \
+  'train imgs' "$LBL_IMGS" \
+  'eval coco' "$EVAL_COCO" \
+  'char imgs' "$CHR_IMGS" \
+  unlabelled "$UNLAB" \
+  out "$OUT"
 for f in "$BASE" "$LBL_COCO" "$EVAL_COCO" "$UNLAB" "$CHR_IMGS"; do
   [ -e "$f" ] || { echo "MISSING: $f"; exit 1; }
 done
+
+# Existing is not enough: $EVAL_COCO must actually contain this category, or
+# the split step dies with a message that says nothing about which file it read.
+"$PY" - "$EVAL_COCO" "$CAT" <<'PYCHK'
+import json, sys
+p, cat = sys.argv[1], int(sys.argv[2])
+d = json.load(open(p, encoding='utf-8'))
+n = sum(a['category_id'] == cat for a in d.get('annotations', []))
+have = {}
+for a in d.get('annotations', []):
+    have[a['category_id']] = have.get(a['category_id'], 0) + 1
+if n == 0:
+    raise SystemExit(
+        'WRONG FILE: %s has no annotations for category %d.\n'
+        '  it holds: %s\n'
+        '  Set EVAL_COCO to the json for this character.' % (p, cat, have or '{}'))
+print('  eval coco holds %d annotations for category %d' % (n, cat))
+PYCHK
 "$PY" -c "import mmcv, mmpose, torch" 2>/dev/null || {
   echo "MISSING: \$PY ($PY) cannot import mmcv/mmpose/torch."
   echo "         Point PY at the interpreter that has them, e.g."
