@@ -76,11 +76,29 @@ Thứ tự: môi trường → (A) hoặc (B).
 
 | cell | file | làm gì | lâu |
 |---|---|---|---|
-| môi trường | `.claude/skills/adapt-new-character/references/kaggle.md` | venv Python 3.11 | ~5 phút |
+| 1. môi trường | `.claude/skills/adapt-new-character/references/kaggle.md` | venv Python 3.11 | ~5 phút |
+| 2. clone | 4 dòng dưới đây | lấy repo (cần secret `GH_TOKEN`) | ~5 giây |
 | A | [`eval_characters_cell.py`](eval_characters_cell.py) | base + TTA, **không train** | ~1 h / 2 nhân vật |
-| B | [`selftrain_cell.py`](selftrain_cell.py) | self-training, **có train** | ~3.5 h / nhân vật / vòng |
+| B | [`run.sh`](run.sh) | self-training, **có train** | ~2 h / nhân vật / vòng (2 GPU) |
 
 Cell môi trường phải chạy lại mỗi session: `/kaggle/temp` không sống qua session.
+
+Cell clone — phải là Python vì secret chỉ đọc được từ `kaggle_secrets`:
+
+```python
+import os, subprocess
+REPO = "/kaggle/working/cartoon-pose-detection"
+if not os.path.isdir(REPO):
+    from kaggle_secrets import UserSecretsClient
+    tok = UserSecretsClient().get_secret("GH_TOKEN")
+    # capture_output, KHONG dung check=True: khi loi, CalledProcessError nhet ca
+    # token vao traceback, va notebook da save giu no mai mai.
+    subprocess.run(["git","clone","--depth","1","-b","develop",
+        f"https://{tok}@github.com/quynhanhhoang572004/cartoon-pose-detection.git",
+        REPO], capture_output=True, text=True)
+    del tok
+    assert os.path.isdir(REPO), "clone failed (kiem tra secret GH_TOKEN)"
+```
 
 ### A — base + TTA
 
@@ -98,9 +116,24 @@ Ghi ra:
 
 ### B — self-training
 
-Cell chỉ resolve đường dẫn Kaggle rồi gọi [`../train_pseudo.sh`](../train_pseudo.sh),
-nơi chứa toàn bộ logic. Một vòng = fit adapter → pseudo-label 91 frame → lọc →
-trộn với nhãn thật → train 20 epoch → đo.
+Một dòng mỗi nhân vật:
+
+```python
+!bash /kaggle/working/cartoon-pose-detection/kaggle/run.sh mickey 6 1 balanced
+!bash /kaggle/working/cartoon-pose-detection/kaggle/run.sh minnie 8 1 balanced
+```
+
+Tham số là của [`../train_pseudo.sh`](../train_pseudo.sh): `<tên> <category>
+[số vòng] [variant]`. `run.sh` **không chứa logic self-training nào** — nó chỉ
+resolve đường dẫn Kaggle (khác server) và đếm GPU, rồi `exec train_pseudo.sh`.
+Mọi biến của `train_pseudo.sh` vẫn override được:
+
+```python
+!EPOCHS=10 bash /kaggle/working/cartoon-pose-detection/kaggle/run.sh mickey 6
+```
+
+Một vòng = fit adapter → pseudo-label 91 frame → lọc → trộn với nhãn thật →
+train 20 epoch → đo.
 
 Ghi ra, dưới `/kaggle/working/out/`:
 
