@@ -34,3 +34,6 @@ paper/*.log
 
 # Kaggle upload staging folder, rebuilt by kaggle/pack_eval_data.sh
 up/
+
+# Kaggle upload archives, rebuilt from up/
+*.zip
