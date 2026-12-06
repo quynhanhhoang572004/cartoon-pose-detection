@@ -103,13 +103,33 @@ EPOCHS     = 20
 VARIANT    = "balanced" # caps the merge at MAX_PER_CAT so the source characters
                         # are not drowned by one character's pseudo-labels
 
-# Roughly 10 min/epoch on a T4, so one round is ~3.5 h per character. Two
-# characters is ~7 h against Kaggle's 12 h limit, and that is before the image
-# copy. If it looks tight, cut CHARACTERS to one and run two sessions --
-# train_pseudo.sh tags everything by character, so the second session does not
-# overwrite the first.
+# Set GPUS=2 on Kaggle's "GPU T4 x2" accelerator -- the notebook's Accelerator
+# setting has to say x2 first, or torch.distributed hangs waiting for a rank
+# that will never appear. train_pseudo.sh then drops samples-per-GPU to 1 so the
+# EFFECTIVE batch stays 2 either way: the gradient is averaged across ranks, so
+# 2 GPUs x 1 is the same arithmetic as 1 GPU x 2, and the result stays
+# comparable with the single-GPU Goofy rounds. Changing the effective batch
+# would change training dynamics and break that comparison, which is the whole
+# reason to run rounds at all.
+GPUS = 2
+
+# Check it against what torch actually sees, in the venv that will run the
+# training -- not in Kaggle's own Python, which has a different torch.
+_seen = int(subprocess.run(
+    [PY, "-c", "import torch;print(torch.cuda.device_count())"],
+    capture_output=True, text=True).stdout.strip() or 0)
+assert _seen >= GPUS, (
+    f"GPUS={GPUS} but torch sees {_seen} device(s).\n"
+    f"Set the notebook's Accelerator to 'GPU T4 x2', or set GPUS = {max(_seen, 1)}.")
+print(f"torch sees {_seen} GPU(s); training on {GPUS}")
+
+# Roughly 10 min/epoch on one T4, so a round is ~3.5 h per character; two T4s
+# bring that to roughly 2 h. Two characters still has to fit Kaggle's 12 h limit
+# alongside the image copy. If it looks tight, cut CHARACTERS to one and run two
+# sessions -- train_pseudo.sh tags everything by character, so the second
+# session does not overwrite the first.
 print(f"{len(CHARACTERS)} character(s) x {ROUNDS} round(s) x {EPOCHS} epochs"
-      f"  ~= {len(CHARACTERS) * ROUNDS * EPOCHS * 10 / 60:.1f} h on a T4")
+      f"  ~= {len(CHARACTERS) * ROUNDS * EPOCHS * 10 / 60 / GPUS:.1f} h")
 print("Use Save Version -> Save & Run All so it survives a lost connection.\n")
 
 for name, cat in CHARACTERS:
@@ -126,6 +146,13 @@ for name, cat in CHARACTERS:
         "VAL_COCO": "/kaggle/working/no-val-on-kaggle",
         "EPOCHS": str(EPOCHS),
         "MAX_PER_CAT": "150",
+        # GPUS affects TRAINING only. The adapter, the pseudo-labelling and the
+        # measurement are single-process by design: they are short, and a
+        # distributed launch there would only add a way to fail.
+        "GPUS": str(GPUS),
+        # Raise it if a previous run in this session left the port bound -- the
+        # symptom is a hang at "train", not an error.
+        "PORT": "29501",
     }
     cmd = (" ".join(f'{k}="{v}"' for k, v in env.items())
            + f" bash {ROOT}/train_pseudo.sh {name} {cat} {ROUNDS} {VARIANT}"
