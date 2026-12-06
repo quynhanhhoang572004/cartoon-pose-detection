@@ -83,22 +83,47 @@ Thứ tự: môi trường → (A) hoặc (B).
 
 Cell môi trường phải chạy lại mỗi session: `/kaggle/temp` không sống qua session.
 
-Cell clone — phải là Python vì secret chỉ đọc được từ `kaggle_secrets`:
+Cell sync — phải là Python vì secret chỉ đọc được từ `kaggle_secrets`.
+
+**Nó phải SYNC, không phải chỉ clone.** `/kaggle/working` sống qua các lần chạy
+notebook, nên một `if not os.path.isdir(REPO): clone` sẽ bỏ qua mãi mãi và bạn
+chạy code của phiên trước — triệu chứng là `No such file or directory` cho một
+file bạn vừa commit, hoặc tệ hơn: một bug đã sửa vẫn chạy mà không báo gì.
 
 ```python
 import os, subprocess
 REPO = "/kaggle/working/cartoon-pose-detection"
-if not os.path.isdir(REPO):
-    from kaggle_secrets import UserSecretsClient
-    tok = UserSecretsClient().get_secret("GH_TOKEN")
+URL  = "github.com/quynhanhhoang572004/cartoon-pose-detection.git"
+
+def git(*a, cwd=None):
     # capture_output, KHONG dung check=True: khi loi, CalledProcessError nhet ca
     # token vao traceback, va notebook da save giu no mai mai.
-    subprocess.run(["git","clone","--depth","1","-b","develop",
-        f"https://{tok}@github.com/quynhanhhoang572004/cartoon-pose-detection.git",
-        REPO], capture_output=True, text=True)
-    del tok
-    assert os.path.isdir(REPO), "clone failed (kiem tra secret GH_TOKEN)"
+    r = subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True)
+    # Loc token ra khoi moi thu in ra, phong khi git nhac lai URL.
+    return r.returncode, (r.stdout + r.stderr).replace(tok, "***")
+
+from kaggle_secrets import UserSecretsClient
+tok = UserSecretsClient().get_secret("GH_TOKEN")
+remote = f"https://{tok}@{URL}"
+if os.path.isdir(f"{REPO}/.git"):
+    git("remote", "set-url", "origin", remote, cwd=REPO)
+    git("fetch", "--depth", "1", "origin", "develop", cwd=REPO)
+    rc, out = git("reset", "--hard", "origin/develop", cwd=REPO)
+else:
+    rc, out = git("clone", "--depth", "1", "-b", "develop", remote, REPO)
+del tok, remote
+print(out.strip() or f"rc={rc}")
+assert os.path.isdir(f"{REPO}/kaggle"), "sync failed (kiem tra secret GH_TOKEN)"
+print(subprocess.run(["git","log","-1","--oneline"], cwd=REPO,
+                     capture_output=True, text=True).stdout.strip())
 ```
+
+Dòng cuối in commit đang có. Đối chiếu với commit bạn vừa push — không khớp là
+chưa push, hoặc push nhầm branch.
+
+`git reset --hard` xoá mọi sửa đổi tại chỗ trong repo của notebook. Đó là điều
+mình muốn ở đây: repo trên Kaggle là bản sao dùng-rồi-bỏ, mọi thay đổi thật đi
+qua git.
 
 ### A — base + TTA
 
