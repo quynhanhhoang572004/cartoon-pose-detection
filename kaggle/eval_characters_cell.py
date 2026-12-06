@@ -34,18 +34,40 @@ subprocess.run([PY, "setup.py", "develop", "-q"], cwd=REPO,
 #  ------------------------------------------------- resolve inputs by NAME
 # Glob for the filename, never for a dataset slug: a slug changes when someone
 # renames or re-versions a dataset, the filename does not.
-def find(pattern):
-    hits = sorted(glob.glob(f"/kaggle/input/**/{pattern}", recursive=True))
-    assert hits, f"NOT FOUND in /kaggle/input: {pattern}"
+#
+# But a bare "first hit wins" is a trap here. /kaggle/input holds several
+# datasets and more than one can carry a file of the same name -- the merged
+# training data contains mickey_mouse_*.jpg too, so resolving the image dir by
+# filename alone can silently point at the training copy. find() therefore
+# reports every hit and refuses to guess when they sit in different folders.
+def find(pattern, root="/kaggle/input"):
+    hits = sorted(glob.glob(f"{root}/**/{pattern}", recursive=True))
+    assert hits, f"NOT FOUND under {root}: {pattern}"
+    folders = {os.path.dirname(h) for h in hits}
+    if len(folders) > 1:
+        print(f"  ! {pattern} found in {len(folders)} folders:")
+        for f in sorted(folders):
+            print(f"      {f}")
+        print(f"    -> using {os.path.dirname(hits[0])}; set EVAL_DATA to override")
     return hits[0]
 
+# Pin the eval dataset when you know it; everything else is still resolved by
+# name. Leave as None to fall back to a search of all of /kaggle/input.
+EVAL_DATA = "/kaggle/input/datasets/hoangngocquynhanh/mickey-minnie-eval"
+if not os.path.isdir(EVAL_DATA):
+    print(f"note: {EVAL_DATA} is not attached; searching all of /kaggle/input")
+    EVAL_DATA = "/kaggle/input"
+
 CKPT = find("best_PCK_epoch_40.pth")                  # the BASE model
-IMGS = os.path.dirname(find("mickey_mouse_00078.jpg"))
+IMGS = os.path.dirname(find("mickey_mouse_00078.jpg", EVAL_DATA))
 
 # The config must match the CHECKPOINT's architecture. keypoint_agg and
 # with_contrast_loss decide which tensors exist; a mismatch shows up as a
 # shape error or a wall of "unexpected key", not as a bad score.
 CONFIG = f"{REPO}/configs/cartoon/train_merged_supcon.py"
+
+print(f"checkpoint : {CKPT}")
+print(f"images     : {IMGS}")
 
 CHARACTERS = [("mickey", 6), ("minnie", 8)]           # add rows here
 
@@ -54,7 +76,7 @@ CHARACTERS = [("mickey", 6), ("minnie", 8)]           # add rows here
 # and a 5-shot score swings ~+-0.025 with which five frames fall out -- twice
 # the TTA effect. test_tta.py pairs the delta on the same draw.
 for name, cat in CHARACTERS:
-    coco = find(f"coco_{name}.json")
+    coco = find(f"coco_{name}.json", EVAL_DATA)
     log  = f"/kaggle/working/tta_{name}.txt"
     cmd = (
         f"cd {REPO} && MPLBACKEND=Agg {PY} test_tta.py"
