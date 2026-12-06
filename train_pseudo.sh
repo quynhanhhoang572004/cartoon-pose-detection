@@ -116,6 +116,37 @@ if [ ! -e "$SUP" ]; then
     --coco "$EVAL_COCO" --img-dir "$CHR_IMGS" --out-dir "$ADAPT" --steps 1
 fi
 
+# Strip superseded categories out of the REAL label file before it is merged.
+#
+# data/merged/coco_train.json still carries the old mixed set: 102 objects under
+# category 6 "mickey_mouse", covering every Mickey and Minnie frame, from before
+# the two were split into mickey=6 and minnie=8. Those labels are wrong now --
+# Minnie figures are annotated as Mickey -- and the base config hid the problem
+# by setting VALID_CLASS_IDS = [1,2,3,4,5], which self-training then undoes when
+# it adds the target category to the list.
+#
+# The target character's own labels come from $SUP and $PSEUDO, never from here,
+# so dropping the stale category costs nothing. Set STALE_CATS= (empty) to skip.
+STALE_CATS=${STALE_CATS:-6}
+if [ -n "$STALE_CATS" ]; then
+  echo "=== 0c. strip superseded categories ($STALE_CATS) from \$LBL_COCO ==="
+  CLEAN=$OUT/lbl_clean_$(echo "$STALE_CATS" | tr ' ,' '--').json
+  EXC=""
+  for c in $(echo "$STALE_CATS" | tr ',' ' '); do EXC="$EXC --exclude-category $c"; done
+  "$PY" "$ROOT/merge_coco.py" --out "$CLEAN" $EXC "$LBL_COCO" | tail -4
+  # If this emptied the file, STALE_CATS is wrong -- training on nothing but
+  # pseudo-labels would run, and would quietly forget every source character.
+  "$PY" -c "
+import json,sys
+d=json.load(open(sys.argv[1],encoding='utf-8'))
+n=len(d['annotations'])
+if n < 100:
+    raise SystemExit('only %d annotations left after stripping %s -- that is not '
+                     'the source-character set. Check STALE_CATS.' % (n, sys.argv[2]))
+" "$CLEAN" "$STALE_CATS"
+  LBL_COCO=$CLEAN
+fi
+
 echo "=== 1. one flat image dir ==="
 mkdir -p "$IMGDIR"
 for d in "$LBL_IMGS" "$CHR_IMGS" "$UNLAB"; do
