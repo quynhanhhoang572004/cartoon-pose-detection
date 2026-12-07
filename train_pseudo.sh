@@ -29,8 +29,30 @@ VARIANT=${4:-}                       # "" or e.g. "balanced"; see MAX_PER_CAT
 # server path without anyone noticing.
 #
 # Everything below is a default. Set any of these yourself and this block
-# leaves it alone.
+# leaves it alone -- except on Kaggle, see directly below.
 KIN=${KIN:-/kaggle/input}            # also the test seam: point it anywhere
+
+# On Kaggle the paths have exactly one honest source: the attached datasets,
+# resolved below. But a notebook kernel keeps every variable any cell ever
+# exported, for the whole session and in cell order through a batch run. So a
+# Goofy cell sitting further up the notebook leaves EVAL_COCO, CHR_IMGS and OUT
+# pointing at Goofy, and the block below -- which only fills in what is UNSET --
+# politely leaves them there. That silently misrouted three Mickey runs, and
+# the workaround was a 20-variable `env -u` prefix on the call, which is the
+# notebook cell growing logic again.
+#
+# So drop inherited PATHS here and re-resolve them. Inherited BEHAVIOUR (GPUS,
+# EPOCHS, STALE_CATS, TEACHER_ADAPTER, ...) is kept, because that is what a
+# caller legitimately types in front of the command. KEEP_PATHS=1 opts out, for
+# the test seam where KIN points at a fixture and the paths come from outside.
+if [ -d "$KIN" ] && [ "${KEEP_PATHS:-0}" != "1" ]; then
+  for v in ROOT OURS OUT BASE ADAPT LBL_COCO LBL_IMGS CHR_IMGS UNLAB \
+           EVAL_COCO VAL_COCO VAL_IMGS IMGDIR PY; do
+    if [ -n "${!v:-}" ]; then echo "  ignoring inherited $v=${!v}"; fi
+    unset "$v"
+  done
+fi
+
 if [ -d "$KIN" ] && [ -z "${ROOT:-}" ]; then
   echo "=== Kaggle detected ($KIN), resolving inputs ==="
   : "${ROOT:=$(cd "$(dirname "$0")" && pwd)}"
@@ -81,6 +103,24 @@ if [ -d "$KIN" ] && [ -z "${ROOT:-}" ]; then
     [ -n "$(find "$LBL_IMGS" -name '*.jpg' -print -quit 2>/dev/null)" ] || \
       LBL_IMGS=$(find "$(dirname "$LBL_COCO")" -type d -name train 2>/dev/null | head -1)
   fi
+  # kfind's `exit 1` only leaves the $(...) subshell it runs in, so a missing
+  # file leaves its variable EMPTY and the script walks on. It does die later,
+  # at the step-0 existence check -- but by then the NOT FOUND lines have
+  # scrolled past and the message names a different thing, which is how a
+  # missing dataset reads as a broken config. Stop here, naming the variable.
+  #
+  # Checked AFTER all four kfind calls on purpose: one run then lists
+  # everything that is missing, instead of one item per re-run.
+  #
+  # "." is rejected as well as empty: CHR_IMGS is `dirname` of a kfind result,
+  # and dirname of the empty string is ".", which is non-empty, exists, and
+  # would sail through any check that only asked those two questions.
+  for v in BASE CHR_IMGS LBL_COCO EVAL_COCO; do
+    [ -n "${!v:-}" ] && [ "${!v}" != "." ] || {
+                          echo "could not resolve \$$v under $KIN." >&2
+                          echo "  attach the dataset that holds it, or set \$$v." >&2
+                          exit 1; }
+  done
   echo "  base $BASE"
   echo "  labelled $CHR_IMGS | unlabelled $UNLAB"
   echo "  real labels $LBL_COCO | train imgs $LBL_IMGS"
