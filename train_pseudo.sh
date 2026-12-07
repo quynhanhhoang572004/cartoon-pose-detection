@@ -392,6 +392,19 @@ PYCHECK
   fi
   if [ "$GPUS" -gt 1 ]; then
     echo "    $GPUS GPUs x $SPG per GPU = effective batch $((GPUS * SPG))"
+    # DDP asserts that every parameter took part in producing the loss, and in
+    # this model some genuinely do not: the Swin backbone uses stochastic depth
+    # (drop_path_rate=0.3), so on any given step a deep block's residual branch
+    # can be skipped outright, and with one sample per GPU that leaves its
+    # parameters with no gradient. DDP then aborts with "Expected to have
+    # finished reduction in the prior iteration", naming indices that land
+    # inside backbone.layers.2.blocks.17.
+    #
+    # This is a property of the architecture, not a bug to chase: the fix is to
+    # let DDP discover the unused parameters each step. It costs a little speed,
+    # which is why it is set only when it is needed. Single-GPU runs never hit
+    # this, which is why the Goofy rounds never did.
+    CFG_OPTS+=(find_unused_parameters=True)
     "$PY" -m torch.distributed.run --nproc_per_node="$GPUS" --master_port="$PORT"       train.py --config configs/cartoon/selftrain.py --work-dir "$WORK"       --launcher pytorch $NOVAL --cfg-options "${CFG_OPTS[@]}"
   else
     CUDA_VISIBLE_DEVICES=$GPU "$PY" train.py       --config configs/cartoon/selftrain.py --work-dir "$WORK"       $NOVAL --cfg-options "${CFG_OPTS[@]}"
