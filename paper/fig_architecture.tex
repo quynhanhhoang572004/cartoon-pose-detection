@@ -32,7 +32,7 @@
 \definecolor{decline}{HTML}{6B5BA8}
 \definecolor{adjfill}{HTML}{F6D9AC}   % skeleton adjacency
 \definecolor{adjline}{HTML}{C98A2E}
-\definecolor{bbfill}{HTML}{DCE0E3}    % frozen backbone
+\definecolor{bbfill}{HTML}{DCE0E3}    % backbone, frozen at test time
 \definecolor{bbline}{HTML}{5A6470}
 \definecolor{oursfill}{HTML}{E8F3EC}  % our contributions
 \definecolor{oursline}{HTML}{1F7A4D}
@@ -139,7 +139,7 @@
 
   % ================= backbone =================
   \node[mod, fill=bbfill, draw=bbline, minimum width=1.5cm, minimum height=3.0cm]
-       (bb) at (2.9,-0.05) {Swin\\V2-S\\[-1pt]\scriptsize frozen};
+       (bb) at (2.9,-0.05) {Swin\\V2-S\\[-1pt]\scriptsize frozen\\[-2pt]\scriptsize at test};
   % The adapter's loss is named inside the box rather than in a node of its
   % own: a loss that is active at inference is the unusual part of this
   % architecture, and a separate node here collides with the query caption.
@@ -254,7 +254,7 @@
 
 \end{tikzpicture}}
 
-\caption{\textbf{Architecture overview.} A shared frozen backbone extracts features from the
+\caption{\textbf{Architecture overview.} A shared backbone, frozen at test time, extracts features from the
 annotated support frames (green) and from the unlabelled query (blue). Support features are
 sampled at the $21$ annotated pixels and aggregated across the $K$ shots into keypoint
 prototypes; a transformer encoder refines both streams; a similarity proposal generator supplies
@@ -268,6 +268,6 @@ drawn support subsets agree on. The remaining two marks are the test-time adapte
 backbone's normalisation affines and the SupCon loss that separates keypoint identities in
 prototype space. Dashed red terms are losses; all are used during training except the adapter's,
 which is fitted at inference on the support set alone. Everything unmarked is
-PoseAnything.}
+PoseAnything. The figure draws inference, where the backbone is frozen and only its normalisation affines move ($48{,}704$ parameters, $0.08\%$ of the model); the self-training round that precedes it fine-tunes the whole network at $10^{-5}$.}
 \label{fig:architecture}
 \end{figure*}
