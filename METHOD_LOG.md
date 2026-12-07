@@ -389,3 +389,65 @@ tương quan với PCK. Kiểm trên Minnie, nơi số joint gần như không �
   là `mickey_mouse_*.jpg`), và 33 frame chứa cả hai nhân vật. Ở đây vô hại vì
   không train gì, nhưng hai cột **không phải hai mẫu độc lập**, và nó thành leak
   thật khi bắt đầu self-training. → **E0**
+
+---
+
+## 2026-12-07 · Self-training lặp lại được trên nhân vật thứ hai
+
+### Kết quả
+
+Mickey (category 6), frozen split `--trials 1 --seed 0`, 1 vòng self-training:
+
+| | base | self-trained | delta |
+|---|---|---|---|
+| PCK@0.05 | 0.416 | **0.556** | **+0.140** |
+| PCK@0.05 + TTA | 0.492 | 0.553 | −0.003 so vối chính nó |
+| PCK@0.2 | 0.819 | 0.899 | +0.080 |
+| EPE (px) | 101.2 | 71.8 | −29.4 |
+| LOO support loss | 0.520 | 0.372 | −0.148 |
+
+Goofy trước đó: 0.435 → 0.583 (+0.148). **Hai nhân vật, hai pool, cùng một
+hướng và cùng độ lớn.** Đóng góp chính của bài không còn là n=1.
+
+### Vì sao đây là replication, không phải leak lặp lại
+
+Ba điều, theo thứ tự sức thuyết phục:
+
+1. **Nằm đúng trong khoảng đã dự báo trước khi chạy** (0.50–0.60). Lần leak
+   cho 0.743 với @0.2 = 0.989 — đúng chợ calibration của một nhân vật đã
+   nấm trong training. Việc đặt khoảng *trước* khi đo là thứ biến con số này
+   thành bằng chứng; đầu ra sau mới quyết định đạt hay không thì không.
+2. **TTA hết tác dụng** (−0.003 ở @0.05, từ +0.076 trên base). Adaptation đã
+   bị hấp thụ vào weight nên adapter không còn gì để sửa. Goofy ra y hệt. Đây
+   là bằng chứng sạch nhất rằng **hai cơ chế xử lý cùng một domain gap**, không
+   cộng dồn — và phải viết như vậy trong bài, chứ đừng trình bày TTA và
+   self-training như hai đóng góp tách biệt.
+3. **LOO support loss giảm cùng chiều** (0.520 → 0.372). Đại lượng này
+   **không dùng nhãn query**, nên nhãn query bị rò không thể làm nó đẹp lên.
+
+### Phát hiện phụ: gain gần như không phụ thuộc kích cỡ pool
+
+Mickey đạt **80%** gain của Goofy từ **91** frame không nhãn (giự 72
+pseudo-label), trong khi Goofy có **614** (giự ~490). Gấp 6.7 lần dự liệu để
+thêm 25% gain.
+
+Hoặc phương pháp saturate rất sớm, hoặc gain không đến từ *số lượng*
+pseudo-label mà từ việc pool **phủ nhứng pose mà support set thiếu**. Hai giải
+thích này dẫn đến hai cách viết bài khác nhau, và phân biệt được bằng một
+ablation gần như miễn phí: subsample pool Goofy xuống 91 frame. → **E0b**
+
+Đáng làm vì "chạy được từ ~90 frame" là claim mạnh hơn hẳn "chạy được từ
+600 frame" đối với phần ứng dụng, và dự liệu đã nằm sẵn trên đĩa.
+
+### Rủi ro cần chặn trước khi chạy Minnie
+
+Mickey và Minnie **chia nhau cùng một pool frame**, và 33 frame chứa cả hai
+nhân vật. `check_pool_leakage.py` đã xác nhận pool không trùng với query của
+**Mickey** (0 frame trong phạm vi 6 bit dHash). Chưa kiểm với query của
+**Minnie** — phải chạy lại check đó với `--query` trỏ vào `query.json` của
+Minnie trước khi tin bất cứ con số nào của Minnie.
+
+Một điều nữa: vòng Mickey này train với `STALE_CATS=6` để gỡ 103 annotation
+category 6 cũ (trong đó có 43 hình Minnie bị dán nhãn Mickey) ra khỏi
+`coco_train.json`. Vòng Minnie phải gỡ **cả 6 lẫn 8**, vì những annotation sai
+nhãn đó chính là Minnie.

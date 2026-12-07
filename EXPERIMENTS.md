@@ -442,11 +442,54 @@ Frozen split, `--trials 1 --seed 0`:
 
 | Experiment | Goofy | Mickey | Minnie | Notes |
 |---|---|---|---|---|
-| Base PCK@0.05 | 0.435 | | | |
-| Base + adapter | 0.520 | | | |
-| Self-trained | 0.583 | — | — | Mickey/Minnie blocked on E0 |
-| Self-trained + adapter | 0.583 | — | — | |
-| Joints scored (of 21) | 7 | | | |
+| Base PCK@0.05 | 0.435 | 0.416 | | |
+| Base + adapter | 0.520 | 0.492 | | |
+| Self-trained | 0.583 | **0.556** | | 1 round for Mickey, see below |
+| Self-trained + adapter | 0.583 | 0.553 | | the adapter stops paying once self-trained |
+| **Self-training delta** | **+0.148** | **+0.140** | | the paper's headline number |
+| Base PCK@0.2 | | 0.819 | | |
+| Self-trained PCK@0.2 | | 0.899 | | |
+| Joints scored (of 21) | 7 | 16 | | the seed-0 draw, NOT the 10-trial mean |
+| Unlabelled pool size | 614 | 91 | 91 | |
+
+### Done, 2026-12-07 — Mickey round 1 replicates the effect
+
+This is the result the primary contribution was missing: **a second character.**
+Until today self-training was n=1 and a reviewer could read it as a Goofy
+anecdote.
+
+| | base | self-trained | delta |
+|---|---|---|---|
+| Goofy, @0.05 | 0.435 | 0.583 | +0.148 |
+| Mickey, @0.05 | 0.416 | 0.556 | +0.140 |
+
+Three things make this a replication rather than a repeat of the leak:
+
+1. **It landed in the band predicted in advance** (0.50–0.60). The leaked run
+   gave 0.743 with @0.2 = 0.989, which is the calibration signature of a
+   character the model was trained on.
+2. **TTA stops helping** (−0.003 at @0.05, from +0.076 on the base). The
+   adaptation has been absorbed into the weights, so the adapter has nothing
+   left to correct. Goofy showed exactly this, and it is the cleanest available
+   evidence that the two mechanisms address the *same* domain gap rather than
+   stacking.
+3. **The LOO support loss fell with it** (0.520 → 0.372 before TTA), which is a
+   label-free quantity — it could not have been moved by leaked query labels.
+
+**The pool-size finding, free of charge.** Mickey reached 80% of Goofy's gain
+from **91** unlabelled frames against Goofy's **614** — 72 kept pseudo-labels
+against ~490. Either the method saturates early or the gain is driven by
+something other than pseudo-label count (plausibly: the pool's coverage of
+poses the support set misses). This is worth one explicit ablation (E0b: Goofy
+subsampled to 91 frames) because "works from ~90 frames" is a far stronger
+practical claim than "works from 600", and the experiment is a subsample of
+data already on disk.
+
+Caveat to carry into the paper: Mickey's seed-0 draw scores **16 of 21** joints
+while its 10-trial mean is 8.1, so 0.416/0.556 sit well above what a random
+Mickey episode gives. The frozen split is still the only valid protocol
+post-self-training — the number is honest, it is simply a favourable draw, and
+the `n_sup/21` column must travel with it.
 
 10 trials, mean ± std, no self-training (E1, 2026-12-06):
 
