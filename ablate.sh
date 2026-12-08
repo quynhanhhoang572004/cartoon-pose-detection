@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# Train ONE shot-aggregation variant on the source characters and measure it,
+# including the PCK-vs-K curve that is the whole point of the comparison.
+#
+#   bash ablate.sh attnset               # train 100 epochs, measure, sweep K
+#   bash ablate.sh attnset 40            # same but 40 epochs
+#   bash ablate.sh attnset 0             # SKIP training, measure an existing run
+#   bash ablate.sh mean ; bash ablate.sh attn ; bash ablate.sh attnset
+#
+# The variant is a parameter, never a file: adding one means adding a row to
+# the CONFIG map below, which is data.
+#
+# WHY THE K SWEEP IS HERE AND NOT A SEPARATE SCRIPT
+# -------------------------------------------------
+# "Does attn_set beat attn" is not actually the question the paper needs
+# answered. The question is "does giving the model MORE support shots help",
+# because with `mean` it demonstrably does not: averaging a front view and a
+# profile view gives a prototype that matches neither, so the extra shots blur
+# the target instead of sharpening it. attn_set exists to make the extra shots
+# pay. A single number at K=5 cannot show that; a curve can. So the curve is
+# part of measuring a variant, not an optional extra.
+set -euo pipefail
+
+VARIANT=${1:-attnset}
+EPOCHS_ARG=${2:-}
+
+case "$VARIANT" in
+  mean)           CFG=train_merged_mean.py ;;
+  attn)           CFG=train_merged.py ;;
+  supcon)         CFG=train_merged_supcon.py ;;
+  attnset)        CFG=train_merged_attnset.py ;;
+  attnset_supcon) CFG=train_merged_attnset_supcon.py ;;
+  *) echo "unknown variant: $VARIANT" >&2
+     echo "one of: mean attn supcon attnset attnset_supcon" >&2; exit 1 ;;
+esac
+
+# ---- Kaggle, same contract as train_pseudo.sh ----
+# On Kaggle the paths come from the attached datasets and nothing else. A
+# notebook kernel keeps every variable any cell ever exported, so a stale cell
+# upstream silently reroutes the run; see the same block in train_pseudo.sh for
+# the three times that happened. KEEP_PATHS=1 opts out.
+KIN=${KIN:-/kaggle/input}
+if [ -d "$KIN" ] && [ "${KEEP_PATHS:-0}" != "1" ]; then
+  for v in ROOT OURS OUT PY MERGED CKPT0; do
+    if [ -n "${!v:-}" ]; then echo "  ignoring inherited $v=${!v}"; fi
+    unset "$v"
+  done
+fi
+
+if [ -d "$KIN" ] && [ -z "${ROOT:-}" ]; then
+  echo "=== Kaggle detected ($KIN) ==="
+  : "${ROOT:=$(cd "$(dirname "$0")" && pwd)}"
+  : "${OUT:=/kaggle/working/out}"
+  : "${PY:=/kaggle/temp/env/bin/python}"
+  : "${GPUS:=$(nvidia-smi -L 2>/dev/null | wc -l)}"
+  [ "${GPUS:-0}" -ge 1 ] 2>/dev/null || GPUS=1
+  find1 () {  # find1 <filename>
+    find "$KIN" -name "$1" 2>/dev/null | sort | head -1
+  }
+  : "${MERGED:=$(dirname "$(find1 coco_train.json)")}"
+  : "${CKPT0:=$(find1 cartoon_test_ckpt.pth)}"
+fi
+
+: "${ROOT:=$(cd "$(dirname "$0")" && pwd)}"
+: "${OURS:=$ROOT/PoseAnything_ours}"
+: "${OUT:=$ROOT/work_dirs}"
+: "${PY:=python}"
+: "${GPUS:=1}"
+: "${PORT:=29502}"
+: "${MERGED:=$ROOT/data/merged}"
+: "${CKPT0:=$OURS/cartoon_test_ckpt.pth}"
+: "${KSWEEP:=1 3 5 10}"
+WORK=$OUT/ablate_$VARIANT
+
+echo "=== 0. checks ==="
+printf '  %-11s %s\n' \
+  variant "$VARIANT ($CFG)" \
+  'merged data' "$MERGED" \
+  'start ckpt' "$CKPT0" \
+  'work dir' "$WORK" \
+  'K sweep' "$KSWEEP"
+for f in "$MERGED/coco_train.json" "$MERGED/coco_val.json" "$CKPT0"; do
+  [ -e "$f" ] || { echo "MISSING: $f"; exit 1; }
+done
+"$PY" -c "import mmcv, mmpose, torch" 2>/dev/null || {
+  echo "MISSING: \$PY ($PY) cannot import mmcv/mmpose/torch."; exit 1; }
+
+cd "$OURS"
+"$PY" setup.py develop >/dev/null 2>&1 || echo "  (setup.py develop failed; cwd import is enough)"
+export WANDB_MODE=offline MPLBACKEND=Agg
+
+# Every run overrides the data paths: the configs carry an absolute server path
+# in DATA_DIR, which is correct there and wrong everywhere else.
+DATA_OPTS=(data.train.ann_file="$MERGED/coco_train.json"
+           data.train.img_prefix="$MERGED/images/train/"
+           data.val.ann_file="$MERGED/coco_val.json"
+           data.val.img_prefix="$MERGED/images/val/"
+           data.test.ann_file="$MERGED/coco_val.json"
+           data.test.img_prefix="$MERGED/images/val/")
+
+if [ "${EPOCHS_ARG:-}" = "0" ]; then
+  echo "=== 1. training SKIPPED (epochs=0), measuring $WORK ==="
+  [ -e "$WORK/latest.pth" ] || { echo "!! no $WORK/latest.pth to measure"; exit 1; }
+else
+  echo "=== 1. train $VARIANT ==="
+  # A finished work dir must not be trained into: mmpose would resume, find the
+  # budget already spent, train zero iterations, and the measurement below would
+  # report the OLD checkpoint as this variant's result. Archive, never delete --
+  # a stale run may be the only copy of a number.
+  if [ -e "$WORK/latest.pth" ]; then
+    STALE=$WORK.stale.$(date +%Y%m%d-%H%M%S)
+    echo "    !! $WORK already holds a run; moving it to $STALE"
+    mv "$WORK" "$STALE"
+  fi
+  T0=$(date +%s)
+  CFG_OPTS=(load_from="$CKPT0" "${DATA_OPTS[@]}")
+  [ -n "${EPOCHS_ARG:-}" ] && CFG_OPTS+=(total_epochs="$EPOCHS_ARG")
+  # attn_set adds +768 params to shot_attn, so the starting checkpoint has no
+  # matching tensor. Exactly one "missing key keypoint_head.shot_attn.*" on load
+  # is expected and correct; it is zero-initialised, so training starts at the
+  # masked mean, identical to attn's starting point. That is what makes the
+  # comparison fair.
+  if [ "$GPUS" -gt 1 ]; then
+    CFG_OPTS+=(find_unused_parameters=True)
+    "$PY" -m torch.distributed.run --nproc_per_node="$GPUS" --master_port="$PORT" \
+      train.py --config "configs/cartoon/$CFG" --work-dir "$WORK" \
+      --launcher pytorch --cfg-options "${CFG_OPTS[@]}"
+  else
+    "$PY" train.py --config "configs/cartoon/$CFG" --work-dir "$WORK" \
+      --cfg-options "${CFG_OPTS[@]}"
+  fi
+  # Prove training happened before trusting any number that follows.
+  [ -e "$WORK/latest.pth" ] || { echo "!! training produced no checkpoint"; exit 1; }
+  if [ "$(stat -c %Y "$WORK/latest.pth" 2>/dev/null || echo 0)" -lt "$T0" ]; then
+    echo "!! $WORK/latest.pth predates this run -- training was a no-op."; exit 1
+  fi
+fi
+
+echo "=== 2. PCK vs K ==="
+# num_shots is overridden per call rather than swept inside the config, so each
+# K is an independent, re-runnable command that names its own K in the log.
+#
+# NOTE ON COMPARING ACROSS K: the evaluator scores only joints visible in the
+# query AND in every support shot, and that intersection SHRINKS as K grows --
+# so the rows below do not score the same joints. The 'n_sup/21' the evaluator
+# prints has to travel with the number. Read the TREND per variant, and compare
+# variants at equal K; never read one variant's K=1 against another's K=10.
+RESULT=$OUT/ablate_${VARIANT}_ksweep.txt
+: > "$RESULT"
+for k in $KSWEEP; do
+  echo "--- K=$k ---" | tee -a "$RESULT"
+  "$PY" test.py "configs/cartoon/$CFG" "$WORK/latest.pth" \
+    --cfg-options "${DATA_OPTS[@]}" data.test.num_shots="$k" \
+    2>&1 | grep -E "PCK|AUC|EPE|n_sup" | tee -a "$RESULT" || true
+done
+
+echo
+echo "================ $VARIANT ================"
+cat "$RESULT"
+echo
+echo "Saved: $RESULT"
+echo
+echo "What to look for: the TREND, not the absolute numbers."
+echo "  mean      -- expected to flatten or FALL as K grows: averaging more"
+echo "               shots blurs the prototype rather than sharpening it."
+echo "  attn_set  -- should hold up or rise, because it can down-weight the"
+echo "               shots that do not look like the rest of the set."
+echo "If both curves fall together, the aggregation is not the bottleneck and"
+echo "attn_set should be reported as a negative result, not quietly dropped."
