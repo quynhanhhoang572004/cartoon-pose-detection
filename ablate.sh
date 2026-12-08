@@ -30,9 +30,69 @@ case "$VARIANT" in
   supcon)         CFG=train_merged_supcon.py ;;
   attnset)        CFG=train_merged_attnset.py ;;
   attnset_supcon) CFG=train_merged_attnset_supcon.py ;;
+  all)            CFG= ;;
   *) echo "unknown variant: $VARIANT" >&2
-     echo "one of: mean attn supcon attnset attnset_supcon" >&2; exit 1 ;;
+     echo "one of: mean attn supcon attnset attnset_supcon all" >&2; exit 1 ;;
 esac
+
+# "all" runs the three arms of the comparison back to back, in one call, with
+# ONE epoch budget shared between them.
+#
+# That shared budget is the whole reason this exists rather than three commands
+# in a notebook cell. The arms are only comparable at equal epochs, and the
+# tempting shortcut when a session is running out -- cut the epochs for the one
+# arm still to run -- produces a number that looks like evidence and is not.
+# Asking for the budget once makes that mistake require effort.
+#
+# ARMS can override the set, e.g. ARMS="attn attnset" to skip a finished arm.
+if [ "$VARIANT" = "all" ]; then
+  ARMS=${ARMS:-mean attn attnset}
+  echo "### running arms: $ARMS, ${EPOCHS_ARG:-config default} epoch(s) each ###"
+  for v in $ARMS; do
+    echo
+    echo "##################################################################"
+    echo "###  $v"
+    echo "##################################################################"
+    # Re-invoke rather than loop inline: each arm then gets the same argument
+    # handling, the same checks and the same archive-stale-work-dir behaviour
+    # as a single run, with no second code path to keep in step.
+    #
+    # A failed arm does NOT stop the rest. This runs detached for hours, often
+    # overnight on a Kaggle session that cannot be restarted, so one arm dying
+    # on an OOM must not cost the two that would have succeeded. The failures
+    # are collected and repeated at the end, where they cannot scroll past.
+    if ! "$0" "$v" ${EPOCHS_ARG:+"$EPOCHS_ARG"}; then
+      echo "!! arm '$v' FAILED -- continuing with the remaining arms"
+      FAILED="${FAILED:-} $v"
+    fi
+  done
+  echo
+  echo "##################################################################"
+  echo "###  all arms, PCK vs K"
+  echo "##################################################################"
+  # $OUT is not resolved yet here -- that happens below, after the Kaggle
+  # block. Mirror the same two defaults rather than guessing at both paths.
+  SUMOUT=${OUT:-}
+  if [ -z "$SUMOUT" ]; then
+    if [ -d "${KIN:-/kaggle/input}" ]; then SUMOUT=/kaggle/working/out
+    else SUMOUT=$(cd "$(dirname "$0")" && pwd)/work_dirs; fi
+  fi
+  for v in $ARMS; do
+    f=$SUMOUT/ablate_${v}_ksweep.txt
+    [ -e "$f" ] || { echo "--- $v: no result at $f"; continue; }
+    echo "--- $v"; cat "$f"
+  done
+  echo
+  echo "Compare arms at EQUAL K. Within an arm, read the trend across K:"
+  echo "mean should flatten or fall, attn_set should hold up or rise."
+  if [ -n "${FAILED:-}" ]; then
+    echo
+    echo "!! these arms FAILED and have no numbers:${FAILED}"
+    echo "!! the comparison is incomplete until they are rerun."
+    exit 1
+  fi
+  exit 0
+fi
 
 # ---- Kaggle, same contract as train_pseudo.sh ----
 # On Kaggle the paths come from the attached datasets and nothing else. A
