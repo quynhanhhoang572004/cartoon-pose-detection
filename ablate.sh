@@ -24,6 +24,10 @@ set -euo pipefail
 VARIANT=${1:-attnset}
 EPOCHS_ARG=${2:-}
 
+# Absolute path to this file, so `all` can re-invoke it from any cwd and
+# however it was called (bash ablate.sh / ./ablate.sh / an absolute path).
+SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+
 case "$VARIANT" in
   mean)           CFG=train_merged_mean.py ;;
   attn)           CFG=train_merged.py ;;
@@ -47,6 +51,7 @@ esac
 # ARMS can override the set, e.g. ARMS="attn attnset" to skip a finished arm.
 if [ "$VARIANT" = "all" ]; then
   ARMS=${ARMS:-mean attn attnset}
+  ALL_T0=$(date +%s)
   echo "### running arms: $ARMS, ${EPOCHS_ARG:-config default} epoch(s) each ###"
   for v in $ARMS; do
     echo
@@ -61,7 +66,13 @@ if [ "$VARIANT" = "all" ]; then
     # overnight on a Kaggle session that cannot be restarted, so one arm dying
     # on an OOM must not cost the two that would have succeeded. The failures
     # are collected and repeated at the end, where they cannot scroll past.
-    if ! "$0" "$v" ${EPOCHS_ARG:+"$EPOCHS_ARG"}; then
+    #
+    # `bash "$SELF"`, not `"$0"`: invoked as `bash ablate.sh`, $0 is the bare
+    # relative name, which is not on PATH and not executable, so every arm
+    # died instantly with "command not found" -- and because a failed arm is
+    # tolerated by design, all three "ran" in under a second and the summary
+    # printed as if the comparison had happened.
+    if ! bash "$SELF" "$v" ${EPOCHS_ARG:+"$EPOCHS_ARG"}; then
       echo "!! arm '$v' FAILED -- continuing with the remaining arms"
       FAILED="${FAILED:-} $v"
     fi
@@ -77,14 +88,27 @@ if [ "$VARIANT" = "all" ]; then
     if [ -d "${KIN:-/kaggle/input}" ]; then SUMOUT=/kaggle/working/out
     else SUMOUT=$(cd "$(dirname "$0")" && pwd)/work_dirs; fi
   fi
+  # Only show results THIS run produced. An arm that failed instantly leaves
+  # an earlier run's file sitting there, and printing it under the arm's name
+  # presents a stale number as a fresh one -- the same silent-no-op failure
+  # that reported an old checkpoint as a finished training round. It is worse
+  # here, because a tolerated failure means the summary still looks complete.
   for v in $ARMS; do
     f=$SUMOUT/ablate_${v}_ksweep.txt
-    [ -e "$f" ] || { echo "--- $v: no result at $f"; continue; }
-    echo "--- $v"; cat "$f"
+    if [ ! -e "$f" ]; then
+      echo "--- $v: no result at $f"
+    elif [ "$(stat -c %Y "$f" 2>/dev/null || echo 0)" -lt "$ALL_T0" ]; then
+      echo "--- $v: STALE -- $f predates this run, not showing it"
+    else
+      echo "--- $v"; cat "$f"
+    fi
   done
   echo
-  echo "Compare arms at EQUAL K. Within an arm, read the trend across K:"
-  echo "mean should flatten or fall, attn_set should hold up or rise."
+  echo "Compare arms at EQUAL K: same K means the same mask and the same"
+  echo "joints, so the difference between arms is the aggregation alone."
+  echo "The per-K trend WITHIN one arm proves nothing -- the scored joints"
+  echo "shrink as K grows, so PCK rises on an untrained model too."
+  echo "The claim is the attn_set-minus-mean gap WIDENING with K."
   if [ -n "${FAILED:-}" ]; then
     echo
     echo "!! these arms FAILED and have no numbers:${FAILED}"
