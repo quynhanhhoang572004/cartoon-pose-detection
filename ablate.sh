@@ -93,6 +93,25 @@ done
 "$PY" -c "import mmcv, mmpose, torch" 2>/dev/null || {
   echo "MISSING: \$PY ($PY) cannot import mmcv/mmpose/torch."; exit 1; }
 
+# The ablation configs log to Weights & Biases; selftrain.py does not, which is
+# why train_pseudo.sh never hit this. mmcv builds every logger hook while it
+# registers them -- BEFORE the first batch -- so a missing wandb does not
+# degrade to text logging, it kills the run four seconds in, after the full
+# config has scrolled past. On two GPUs it does it twice, interleaved.
+#
+# Install rather than strip the hook: on the server wandb is there and these
+# runs are meant to land in the same project as the earlier ablation arms, so
+# removing it would make this arm the odd one out. WANDB_MODE=offline below
+# keeps it from needing a login or a network.
+if ! "$PY" -c "import wandb" 2>/dev/null; then
+  echo "  wandb missing in \$PY -- installing (the ablation configs log to it)"
+  "$PY" -m pip install -q wandb || {
+    echo "!! could not install wandb, and the config needs it." >&2
+    echo "   Either install it, or run a config whose log_config has only" >&2
+    echo "   TextLoggerHook (see configs/cartoon/selftrain.py)." >&2
+    exit 1; }
+fi
+
 cd "$OURS"
 "$PY" setup.py develop >/dev/null 2>&1 || echo "  (setup.py develop failed; cwd import is enough)"
 export WANDB_MODE=offline MPLBACKEND=Agg
