@@ -236,11 +236,19 @@ echo "=== 2. PCK vs K ==="
 #
 # NOTE ON COMPARING ACROSS K: the evaluator scores only joints visible in the
 # query AND in every support shot, and that intersection SHRINKS as K grows --
-# so the rows below do not score the same joints. The 'n_sup/21' the evaluator
-# prints has to travel with the number. Read the TREND per variant, and compare
-# variants at equal K; never read one variant's K=1 against another's K=10.
+# so the rows below do not score the same joints. Read the TREND per variant,
+# and compare variants at equal K; never read one variant's K=1 against
+# another's K=10.
 RESULT=$OUT/ablate_${VARIANT}_ksweep.txt
 : > "$RESULT"
+
+# test.py prints no joint count, so that shrinkage is invisible in its output
+# and the curve below cannot be read on its own: PCK can rise with K purely
+# because the model is being asked an easier question. Print the expected
+# count first, so the two sit together in one file. CPU only, a second.
+"$PY" tools/scored_joints.py "$MERGED/coco_val.json" --shots $KSWEEP \
+  2>/dev/null | tee -a "$RESULT" || echo "  (could not estimate scored joints)"
+echo | tee -a "$RESULT"
 for k in $KSWEEP; do
   echo "--- K=$k ---" | tee -a "$RESULT"
   "$PY" test.py "$CFGPATH" "$WORK/latest.pth" \
