@@ -68,7 +68,15 @@ fi
 : "${GPUS:=1}"
 : "${PORT:=29502}"
 : "${MERGED:=$ROOT/data/merged}"
-: "${CKPT0:=$OURS/cartoon_test_ckpt.pth}"
+# The starting checkpoint lives in the UPSTREAM PoseAnything dir, not in ours:
+# it is the MP-100 pretrained model both repos load from, and it was never
+# copied across. Look in both, so the script works whichever layout a clone has.
+if [ -z "${CKPT0:-}" ]; then
+  for c in "$OURS/cartoon_test_ckpt.pth" "$ROOT/PoseAnything/cartoon_test_ckpt.pth"; do
+    [ -e "$c" ] && { CKPT0=$c; break; }
+  done
+fi
+: "${CKPT0:=$OURS/cartoon_test_ckpt.pth}"   # so the MISSING message names a path
 : "${KSWEEP:=1 3 5 10}"
 WORK=$OUT/ablate_$VARIANT
 
