@@ -142,10 +142,16 @@ for name in $CHARS; do
 
   # One character does not stop the others: these are for looking at, and a
   # missing dataset for one is no reason to lose the two that are present.
-  if ! "$PY" demo_batch.py --config "$CONFIG" --checkpoint "$CKPT" \
+  if "$PY" demo_batch.py --config "$CONFIG" --checkpoint "$CKPT" \
         --ann "$ann" --img-dir "$imgs" --category "$cat_id" \
         --num-shots "$SHOTS" --per-cat "$PER" \
         --outdir "$OUT/$name" 2>&1 | tail -6; then
+    # One sheet per character: each support beside its own prediction, one row
+    # per query. demo_batch writes two files per query, so five queries is ten
+    # files with nothing saying which support produced which prediction.
+    "$PY" tools/montage.py "$OUT/$name" -o "$OUT/sheet_$name.png" \
+          -t "$name  (category $cat_id, K=$SHOTS, $(basename "$CKPT"))" || true
+  else
     echo "!! $name FAILED -- continuing"
     FAILED="$FAILED $name"
   fi
@@ -153,9 +159,14 @@ done
 
 echo
 echo "================ done ================"
-find "$OUT" -name '*.png' -o -name '*.jpg' 2>/dev/null | sort | sed 's/^/  /' || true
+echo "One sheet per character -- this is what to look at and what to send:"
+ls -1 "$OUT"/sheet_*.png 2>/dev/null | sed 's/^/  /' || echo "  (none)"
 echo
-echo "Each image is ONE support (its pose nearest the query) and the"
-echo "prediction on the query. If these look good while the K=5 numbers do"
+echo "Each row is ONE support (its pose nearest the query) beside the"
+echo "prediction on that query. If these look good while the K=5 numbers do"
 echo "not, the aggregation is losing what the single best shot already had."
+echo
+echo "To see them in a notebook:"
+echo "  from IPython.display import Image, display"
+echo "  for p in sorted(__import__('glob').glob('$OUT/sheet_*.png')): display(Image(p))"
 [ -z "$FAILED" ] || { echo; echo "!! failed:$FAILED"; exit 1; }
