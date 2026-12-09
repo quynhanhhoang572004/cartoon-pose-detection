@@ -70,6 +70,9 @@ else
 fi
 : "${CONFIG:=configs/cartoon/selftrain.py}"
 : "${SHOTS:=1}"
+# RENDER=0 rebuilds the sheets from pictures already on disk. Rendering is the
+# slow half and it does not change when only the layout does.
+: "${RENDER:=1}"
 
 echo "=== checks ==="
 printf '  %-11s %s\n' 'ckpt (base)' "$CKPT" out "$OUT" chars "$CHARS" 'pairs each' "$PER"
@@ -257,10 +260,16 @@ for name in $CHARS; do
 
   # One character does not stop the others: these are for looking at, and a
   # missing dataset for one is no reason to lose the two that are present.
-  if "$PY" demo_batch.py --config "$CONFIG" --checkpoint "$ck" "${ADOPT[@]}" \
+  rendered=1
+  if [ "$RENDER" = 0 ]; then
+    echo "  (RENDER=0: reusing $OUT/$name)"
+  elif ! "$PY" demo_batch.py --config "$CONFIG" --checkpoint "$ck" "${ADOPT[@]}" \
         --ann "$ann" --img-dir "$imgs" --category "$cat_id" \
         --num-shots "$SHOTS" --per-cat "$PER" \
         --outdir "$OUT/$name" 2>&1 | tail -6; then
+    rendered=0
+  fi
+  if [ "$rendered" = 1 ]; then
     # One sheet per character: each support beside its own prediction, one row
     # per query. demo_batch writes two files per query, so five queries is ten
     # files with nothing saying which support produced which prediction.
