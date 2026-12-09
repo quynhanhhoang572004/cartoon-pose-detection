@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# Render 1-support / 1-query predictions, with the support chosen to be the
+# POSE NEAREST each query. Several characters in one call.
+#
+#   bash viz_pairs.sh                        # mickey minnie pink_panther, 5 pairs each
+#   bash viz_pairs.sh mickey                 # one character
+#   bash viz_pairs.sh "mickey goofy" 8       # a set, 8 pairs each
+#
+# WHY NEAREST-POSE, AND WHY K=1
+# -----------------------------
+# The question these pictures answer is whether the model fails because the
+# support does not MATCH the query, rather than because the character is hard.
+# demo_batch.py already picks, for each query, the support whose bbox-normalised
+# keypoints are closest to it (`pose_dist`), so K=1 shows the model at its best
+# case: exactly one shot, and the most similar one available.
+#
+# If the predictions are good here and poor at K=5, the aggregation is losing
+# something the single best shot already had -- which is the claim the whole
+# attn_set line rests on, in a form you can see rather than infer from a table.
+set -euo pipefail
+
+CHARS=${1:-mickey minnie pink_panther}
+PER=${2:-5}
+
+# Characters live in different jsons: the held-out ones have their own, the
+# source ones share coco_val.json. The category id is what tells them apart
+# once the json is open, which is why both travel together here.
+#   name|category id|coco json|image dir     -- relative to $ROOT unless absolute
+ROWS="
+mickey|6|data/coco_mickey.json|data/mickey_eval/images
+minnie|8|data/coco_minnie.json|data/mickey_eval/images
+goofy|7|data/coco_goofy.json|data/goofy_eval/images
+tom|1|data/merged/coco_val.json|data/merged/images/val
+jerry|2|data/merged/coco_val.json|data/merged/images/val
+bugs_bunny|3|data/merged/coco_val.json|data/merged/images/val
+pink_panther|4|data/merged/coco_val.json|data/merged/images/val
+sylvester|5|data/merged/coco_val.json|data/merged/images/val
+"
+
+KIN=${KIN:-/kaggle/input}
+if [ -d "$KIN" ] && [ "${KEEP_PATHS:-0}" != "1" ]; then
+  for v in ROOT OURS OUT PY CKPT; do
+    if [ -n "${!v:-}" ]; then echo "  ignoring inherited $v=${!v}"; fi
+    unset "$v"
+  done
+fi
+
+: "${ROOT:=$(cd "$(dirname "$0")" && pwd)}"
+: "${OURS:=$ROOT/PoseAnything_ours}"
+if [ -d "$KIN" ]; then
+  : "${OUT:=/kaggle/working/viz}"
+  : "${PY:=/kaggle/temp/env/bin/python}"
+  find1 () { find "$KIN" -name "$1" 2>/dev/null | sort | head -1; }
+  : "${CKPT:=$(find1 best_PCK_epoch_40.pth)}"
+else
+  : "${OUT:=$ROOT/viz}"
+  : "${PY:=python}"
+  : "${CKPT:=$ROOT/data/ckpt_slim/selftrain_r4_ep40.pth}"
+fi
+: "${CONFIG:=configs/cartoon/selftrain.py}"
+: "${SHOTS:=1}"
+
+echo "=== checks ==="
+printf '  %-11s %s\n' checkpoint "$CKPT" out "$OUT" chars "$CHARS" 'pairs each' "$PER"
+[ -e "$CKPT" ] || { echo "MISSING: $CKPT -- set \$CKPT"; exit 1; }
+cd "$OURS"
+"$PY" setup.py develop >/dev/null 2>&1 || true
+export MPLBACKEND=Agg
+
+# Resolve a path against $ROOT unless it is already absolute, and look in
+# $KIN by filename when the repo-relative guess is not there (Kaggle).
+#
+# It must ALWAYS return 0. Ending on a failed test makes the function's exit
+# status non-zero, which under `set -e` kills the script inside the $( ) that
+# called it -- no message, no line number, just a run that stops after the
+# checks as though it had finished.
+resolve () {  # resolve <path>; prints nothing if not found
+  case "$1" in /*) [ -e "$1" ] && { echo "$1"; return 0; } ;; esac
+  [ -e "$ROOT/$1" ] && { echo "$ROOT/$1"; return 0; }
+  if [ -d "$KIN" ]; then
+    find "$KIN" -name "$(basename "$1")" 2>/dev/null | sort | head -1
+  fi
+  return 0
+}
+
+FAILED=
+for name in $CHARS; do
+  row=$(printf '%s\n' "$ROWS" | grep "^$name|" || true)
+  [ -n "$row" ] || { echo "!! unknown character '$name' -- add a row to \$ROWS"; FAILED="$FAILED $name"; continue; }
+  cat_id=$(echo "$row" | cut -d'|' -f2)
+  ann=$(resolve "$(echo "$row" | cut -d'|' -f3)")
+  imgs=$(resolve "$(echo "$row" | cut -d'|' -f4)")
+
+  # Falling back to `find -name images` would match the FIRST directory called
+  # "images" anywhere under /kaggle/input, which is very likely another
+  # character's. The eval datasets keep the json beside its images, so derive
+  # the directory from the json that was just resolved instead of guessing.
+  if [ -z "$imgs" ] && [ -n "$ann" ] && [ -d "$(dirname "$ann")/images" ]; then
+    imgs=$(dirname "$ann")/images
+  fi
+
+  echo
+  echo "=== $name (category $cat_id) ==="
+  if [ -z "$ann" ] || [ -z "$imgs" ]; then
+    echo "!! could not resolve the json or image dir for $name -- skipping"
+    [ -n "$ann" ] && echo "   json ok: $ann" || echo "   json NOT found"
+    FAILED="$FAILED $name"; continue
+  fi
+  printf '  %-6s %s\n' ann "$ann" imgs "$imgs"
+
+  # One character does not stop the others: these are for looking at, and a
+  # missing dataset for one is no reason to lose the two that are present.
+  if ! "$PY" demo_batch.py --config "$CONFIG" --checkpoint "$CKPT" \
+        --ann "$ann" --img-dir "$imgs" --category "$cat_id" \
+        --num-shots "$SHOTS" --per-cat "$PER" \
+        --outdir "$OUT/$name" 2>&1 | tail -6; then
+    echo "!! $name FAILED -- continuing"
+    FAILED="$FAILED $name"
+  fi
+done
+
+echo
+echo "================ done ================"
+find "$OUT" -name '*.png' -o -name '*.jpg' 2>/dev/null | sort | sed 's/^/  /' || true
+echo
+echo "Each image is ONE support (its pose nearest the query) and the"
+echo "prediction on the query. If these look good while the K=5 numbers do"
+echo "not, the aggregation is losing what the single best shot already had."
+[ -z "$FAILED" ] || { echo; echo "!! failed:$FAILED"; exit 1; }

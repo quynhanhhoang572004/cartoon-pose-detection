@@ -151,6 +151,9 @@ def parse_args():
     p.add_argument('--img-dir', required=True, help='folder with the val images')
     p.add_argument('--outdir', default='viz_pred')
     p.add_argument('--per-cat', type=int, default=3, help='query images per character')
+    p.add_argument('--category', type=int, nargs='+', metavar='ID',
+                   help='only render these category ids (default: every one in '
+                        '--ann). Needed when --ann is a shared json.')
     p.add_argument('--adapter', metavar='PATH',
                    help='character adapter from test_tta.py --save-adapted, '
                         'laid over --checkpoint -- this is what the deployed '
@@ -218,6 +221,19 @@ def main():
     by_cat = {}
     for an in coco['annotations']:
         by_cat.setdefault(an['category_id'], []).append(an)
+
+    # Without this, pointing --ann at a shared json (coco_val.json holds all
+    # five source characters) renders every one of them, and the character you
+    # came for is buried among a hundred images you did not ask for.
+    if a.category:
+        keep = set(a.category)
+        missing = keep - set(by_cat)
+        if missing:
+            raise SystemExit(
+                '--category %s: no annotations in %s. It holds: %s'
+                % (sorted(missing), a.ann,
+                   {c: len(v) for c, v in sorted(by_cat.items())}))
+        by_cat = {c: v for c, v in by_cat.items() if c in keep}
 
     preprocess = transforms.Compose([
         transforms.ToTensor(),
