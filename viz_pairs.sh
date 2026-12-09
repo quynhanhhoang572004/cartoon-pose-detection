@@ -148,9 +148,24 @@ char_ckpt () {  # char_ckpt <name>; prints a path, or nothing
       [ -d "$base" ] || continue
       find "$base" -path "*selftrain*$1*/latest.pth" 2>/dev/null | sort
       find "$base" -path "*selftrain*$1*/best_PCK_epoch_*.pth" 2>/dev/null | sort
+      find "$base" -name "*$1*adapter*.pth" 2>/dev/null | sort
     done
   } | head -1
   return 0
+}
+
+# A character's weights may arrive as a full checkpoint or as a TTA adapter --
+# the norm affines only, ~0.2 MB, meaningless without the base they were fitted
+# over. They are told apart by what is inside the file, not by its name, and the
+# adapter records its own base, so laying it over a different one is caught here
+# rather than showing up as a quietly worse picture.
+adapter_base () {  # adapter_base <path>; prints '' if not an adapter
+  "$PY" - "$1" <<'EOF' 2>/dev/null
+import sys, torch
+d = torch.load(sys.argv[1], map_location='cpu')
+if isinstance(d, dict) and 'adapter' in d:
+    print(d.get('base_checkpoint') or '?')
+EOF
 }
 
 # latest.pth says nothing on its own; the run directory is what identifies the
@@ -199,11 +214,43 @@ for name in $CHARS; do
     echo "!! no checkpoint for $name (tried '$ck') -- skipping. Set CKPT_$name=..."
     FAILED="$FAILED $name"; continue
   fi
-  printf '  %-6s %s\n' ann "$ann" imgs "$imgs" ckpt "$ck"
+
+  # An adapter is not a model. Route it to --adapter and find the base it was
+  # fitted over -- by basename, since the path recorded in it belongs to the
+  # session that wrote it and is usually gone.
+  ADOPT=()
+  label=$(ckpt_label "$ck")
+  av="ADAPTER_$name"; ad=${!av:-}
+  # adapter_base exits 0 either way; what tells them apart is whether it
+  # printed anything.
+  if [ -z "$ad" ] && [ -n "$(adapter_base "$ck")" ]; then ad=$ck; fi
+  if [ -n "$ad" ]; then
+    rec=$(adapter_base "$ad")
+    base=
+    if [ -n "$rec" ] && [ "$rec" != '?' ] && [ -e "$rec" ]; then
+      base=$rec
+    elif [ -n "$rec" ] && [ "$rec" != '?' ]; then
+      base=$(resolve "$(basename "$rec")")
+    fi
+    [ -n "$base" ] || base=$CKPT
+    if [ -z "$base" ] || [ ! -e "$base" ]; then
+      echo "!! $name: $(basename "$ad") is an adapter and its base is missing"
+      echo "   (recorded: $rec) -- set \$CKPT to the base checkpoint"
+      FAILED="$FAILED $name"; continue
+    fi
+    label="$(ckpt_label "$base") + $(basename "$ad")"
+    ADOPT=(--adapter "$ad")
+    ck=$base
+    echo "  adapter $ad"
+    echo "  over    $ck"
+  else
+    echo "  ckpt    $ck"
+  fi
+  printf '  %-6s %s\n' ann "$ann" imgs "$imgs"
 
   # One character does not stop the others: these are for looking at, and a
   # missing dataset for one is no reason to lose the two that are present.
-  if "$PY" demo_batch.py --config "$CONFIG" --checkpoint "$ck" \
+  if "$PY" demo_batch.py --config "$CONFIG" --checkpoint "$ck" "${ADOPT[@]}" \
         --ann "$ann" --img-dir "$imgs" --category "$cat_id" \
         --num-shots "$SHOTS" --per-cat "$PER" \
         --outdir "$OUT/$name" 2>&1 | tail -6; then
@@ -211,7 +258,7 @@ for name in $CHARS; do
     # per query. demo_batch writes two files per query, so five queries is ten
     # files with nothing saying which support produced which prediction.
     "$PY" tools/montage.py "$OUT/$name" -o "$OUT/sheet_$name.png" \
-          -t "$name  (category $cat_id, K=$SHOTS, $(ckpt_label "$ck"))" || true
+          -t "$name  (category $cat_id, K=$SHOTS, $label)" || true
   else
     echo "!! $name FAILED -- continuing"
     FAILED="$FAILED $name"
