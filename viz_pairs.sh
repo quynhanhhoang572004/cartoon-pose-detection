@@ -93,7 +93,11 @@ resolve () {  # resolve <path>; prints nothing if not found
   case "$1" in /*) [ -e "$1" ] && { echo "$1"; return 0; } ;; esac
   [ -e "$ROOT/$1" ] && { echo "$ROOT/$1"; return 0; }
   if [ -d "$KIN" ]; then
-    find "$KIN" -name "$(basename "$1")" 2>/dev/null | sort | head -1
+    # `find | sort | head -1` makes head close the pipe under sort, which then
+    # prints "Broken pipe" over the output that matters. Collect, then cut.
+    hits=$(find "$KIN" -name "$(basename "$1")" 2>/dev/null | sort)
+    [ -z "$hits" ] || printf '%s
+' "$hits" | sed -n 1p
   fi
   return 0
 }
@@ -117,7 +121,7 @@ resolve_imgs () {  # resolve_imgs <relative dir> <resolved json>
   [ -n "$fname" ] || return 0
   # last two components, e.g. mickey_eval/images. (`rev` is not everywhere.)
   tail2=$(echo "$rel" | awk -F/ '{ if (NF>1) print $(NF-1)"/"$NF; else print $NF }')
-  {
+  cands=$({
     case "$rel" in /*) echo "$rel" ;; esac
     echo "$ROOT/$rel"
     echo "$(dirname "$ann")/images"
@@ -126,9 +130,12 @@ resolve_imgs () {  # resolve_imgs <relative dir> <resolved json>
       find "$KIN" -type d -path "*/$tail2" 2>/dev/null | sort
       find "$KIN" -type d -name "$(basename "$rel")" 2>/dev/null | sort
     fi
-  } | while read -r cand; do
+  })
+  # Fed by <<< rather than a pipe: breaking out of a pipe leaves `find` writing
+  # into a closed one, which it reports as an error over the real output.
+  while IFS= read -r cand; do
     if [ -n "$cand" ] && [ -e "$cand/$fname" ]; then echo "$cand"; break; fi
-  done | head -1
+  done <<< "$cands"
   return 0
 }
 
@@ -143,14 +150,14 @@ resolve_imgs () {  # resolve_imgs <relative dir> <resolved json>
 char_ckpt () {  # char_ckpt <name>; prints a path, or nothing
   v="CKPT_$1"
   if [ -n "${!v:-}" ]; then echo "${!v}"; return 0; fi
-  {
-    for base in "$ROOT" "$KIN" /kaggle/working; do
-      [ -d "$base" ] || continue
-      find "$base" -path "*selftrain*$1*/latest.pth" 2>/dev/null | sort
-      find "$base" -path "*selftrain*$1*/best_PCK_epoch_*.pth" 2>/dev/null | sort
-      find "$base" -name "*$1*adapter*.pth" 2>/dev/null | sort
-    done
-  } | head -1
+  hits=$(for base in "$ROOT" "$KIN" /kaggle/working; do
+    [ -d "$base" ] || continue
+    find "$base" -path "*selftrain*$1*/latest.pth" 2>/dev/null
+    find "$base" -path "*selftrain*$1*/best_PCK_epoch_*.pth" 2>/dev/null
+    find "$base" -name "*$1*adapter*.pth" 2>/dev/null
+  done | sort)
+  [ -z "$hits" ] || printf '%s
+' "$hits" | sed -n 1p
   return 0
 }
 

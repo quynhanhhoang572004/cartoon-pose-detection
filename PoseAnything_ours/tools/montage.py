@@ -47,10 +47,12 @@ def main():
     p.add_argument('--row-height', type=int, default=256)
     a = p.parse_args()
 
+    # demo_batch writes into <outdir>/<category name>/, not <outdir>, so a
+    # flat glob finds nothing and says the run produced nothing when it did.
     d = Path(a.dir)
-    preds = sorted(d.glob('*_pred.png'))
+    preds = sorted(d.rglob('*_pred.png'))
     if not preds:
-        raise SystemExit('no *_pred.png in %s' % d)
+        raise SystemExit('no *_pred.png under %s' % d)
 
     # Scale everything to one row height first, so the two columns can be
     # padded to a common width. Without that the prediction column starts at a
@@ -58,7 +60,7 @@ def main():
     pairs = []
     for pred_path in preds:
         stem = pred_path.name[:-len('_pred.png')]
-        sup_path = d / (stem + '_support.png')
+        sup_path = pred_path.parent / (stem + '_support.png')
         sup = cv2.imread(str(sup_path)) if sup_path.exists() else None
         pairs.append((stem,
                       to_height(sup, a.row_height) if sup is not None else None,
