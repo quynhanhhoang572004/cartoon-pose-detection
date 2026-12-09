@@ -245,8 +245,22 @@ def main():
     data_cfg['joint_weights'] = None
     data_cfg['use_different_joint_weights'] = False
 
+    def read_img(file_name):
+        # cv2.imread returns None for a path that is not there, and the failure
+        # then surfaces as `.shape` on NoneType several frames away. Say which
+        # file and which directory instead -- the usual cause is --img-dir
+        # pointing at a different character's dataset.
+        path = Path(a.img_dir) / file_name
+        img = cv2.imread(str(path))
+        if img is None:
+            raise SystemExit('cannot read image: %s\n'
+                             '  --ann     %s\n'
+                             '  --img-dir %s does not hold this file'
+                             % (path, a.ann, a.img_dir))
+        return img
+
     def build_one(ann):
-        img = cv2.imread(str(Path(a.img_dir) / id2img[ann['image_id']]['file_name']))
+        img = read_img(id2img[ann['image_id']]['file_name'])
         kp = np.array(ann['keypoints']).reshape(-1, 3)  # [21,3] px
         crop, ox, oy = crop_char(img, kp)               # crop to character bbox
         ch, cw = crop.shape[:2]
@@ -332,7 +346,7 @@ def main():
             scl = [k[:, :2].max(0)[0] - k[:, :2].min(0)[0] for k in s_kps]
 
             qi = id2img[q['image_id']]
-            q_full = cv2.imread(str(Path(a.img_dir) / qi['file_name']))
+            q_full = read_img(qi['file_name'])
             q_crop, _, _ = crop_char(q_full, np.array(q['keypoints']).reshape(-1, 3))
             q_t = preprocess(q_crop).flip(0)[None].to(a.device)
             data = {

@@ -83,27 +83,59 @@ resolve () {  # resolve <path>; prints nothing if not found
   return 0
 }
 
+# The image directory cannot be resolved by name. Under /kaggle/input there are
+# several directories called "images", one per eval dataset, and matching the
+# first one silently hands Mickey's annotations Goofy's pictures -- which shows
+# up far away as `imread` returning None.
+#
+# So the json decides: take a file_name out of it and keep only a candidate
+# directory that actually holds that file.
+first_image () { "$PY" - "$1" <<'EOF'
+import json, sys
+print(json.load(open(sys.argv[1]))['images'][0]['file_name'])
+EOF
+}
+
+resolve_imgs () {  # resolve_imgs <relative dir> <resolved json>
+  rel=$1; ann=$2
+  fname=$(first_image "$ann" 2>/dev/null) || return 0
+  [ -n "$fname" ] || return 0
+  # last two components, e.g. mickey_eval/images. (`rev` is not everywhere.)
+  tail2=$(echo "$rel" | awk -F/ '{ if (NF>1) print $(NF-1)"/"$NF; else print $NF }')
+  {
+    case "$rel" in /*) echo "$rel" ;; esac
+    echo "$ROOT/$rel"
+    echo "$(dirname "$ann")/images"
+    echo "$(dirname "$ann")"
+    if [ -d "$KIN" ]; then
+      find "$KIN" -type d -path "*/$tail2" 2>/dev/null | sort
+      find "$KIN" -type d -name "$(basename "$rel")" 2>/dev/null | sort
+    fi
+  } | while read -r cand; do
+    if [ -n "$cand" ] && [ -e "$cand/$fname" ]; then echo "$cand"; break; fi
+  done | head -1
+  return 0
+}
+
 FAILED=
 for name in $CHARS; do
   row=$(printf '%s\n' "$ROWS" | grep "^$name|" || true)
   [ -n "$row" ] || { echo "!! unknown character '$name' -- add a row to \$ROWS"; FAILED="$FAILED $name"; continue; }
   cat_id=$(echo "$row" | cut -d'|' -f2)
   ann=$(resolve "$(echo "$row" | cut -d'|' -f3)")
-  imgs=$(resolve "$(echo "$row" | cut -d'|' -f4)")
-
-  # Falling back to `find -name images` would match the FIRST directory called
-  # "images" anywhere under /kaggle/input, which is very likely another
-  # character's. The eval datasets keep the json beside its images, so derive
-  # the directory from the json that was just resolved instead of guessing.
-  if [ -z "$imgs" ] && [ -n "$ann" ] && [ -d "$(dirname "$ann")/images" ]; then
-    imgs=$(dirname "$ann")/images
-  fi
+  imgs=
+  [ -n "$ann" ] && imgs=$(resolve_imgs "$(echo "$row" | cut -d'|' -f4)" "$ann")
 
   echo
   echo "=== $name (category $cat_id) ==="
   if [ -z "$ann" ] || [ -z "$imgs" ]; then
     echo "!! could not resolve the json or image dir for $name -- skipping"
-    [ -n "$ann" ] && echo "   json ok: $ann" || echo "   json NOT found"
+    if [ -z "$ann" ]; then
+      echo "   json NOT found: $(echo "$row" | cut -d'|' -f3)"
+    else
+      echo "   json ok:  $ann"
+      echo "   but no directory holds its images (looked for $(first_image "$ann" 2>/dev/null))"
+    fi
     FAILED="$FAILED $name"; continue
   fi
   printf '  %-6s %s\n' ann "$ann" imgs "$imgs"
