@@ -60,9 +60,13 @@ fi
 if [ -d "$KIN" ]; then
   : "${OUT:=/kaggle/working/viz}"
   : "${PY:=/kaggle/temp/env/bin/python}"
-  find1 () { find "$KIN" -name "$1" 2>/dev/null | sort | head -1; }
-  : "${CKPT:=$(find1 cartoon_test_ckpt.pth)}"
+  find1 () { hits=$(find "$KIN" -name "$1" 2>/dev/null | sort); [ -z "$hits" ] || printf '%s
+' "$hits" | sed -n 1p; }
+  # The base is what self-training round 1 starts from -- train_pseudo.sh:
+  #   BASE=$OURS/work_dirs/selftrain_r4/best_PCK_epoch_40.pth
+  # not cartoon_test_ckpt.pth, which is an earlier model.
   : "${CKPT:=$(find1 best_PCK_epoch_40.pth)}"
+  : "${CKPT:=$(find1 cartoon_test_ckpt.pth)}"
 else
   : "${OUT:=$ROOT/viz}"
   : "${PY:=python}"
@@ -150,6 +154,11 @@ resolve_imgs () {  # resolve_imgs <relative dir> <resolved json>
 #
 # overrides the search, which is by PATH pattern (a run directory carrying the
 # character's name), never by bare filename -- every run writes a latest.pth.
+#
+# A TTA adapter is never picked up on its own: it is a weaker result than the
+# self-trained model (Mickey: 0.492 against 0.556 PCK@0.05) and it sits in the
+# same directories, so finding one automatically would quietly show the wrong
+# number. Point CKPT_<name> or ADAPTER_<name> at one to use it deliberately.
 char_ckpt () {  # char_ckpt <name>; prints a path, or nothing
   v="CKPT_$1"
   if [ -n "${!v:-}" ]; then echo "${!v}"; return 0; fi
@@ -157,7 +166,6 @@ char_ckpt () {  # char_ckpt <name>; prints a path, or nothing
     [ -d "$base" ] || continue
     find "$base" -path "*selftrain*$1*/latest.pth" 2>/dev/null
     find "$base" -path "*selftrain*$1*/best_PCK_epoch_*.pth" 2>/dev/null
-    find "$base" -name "*$1*adapter*.pth" 2>/dev/null
   done | sort)
   [ -z "$hits" ] || printf '%s
 ' "$hits" | sed -n 1p
