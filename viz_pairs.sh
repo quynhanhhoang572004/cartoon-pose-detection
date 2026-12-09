@@ -268,9 +268,27 @@ for name in $CHARS; do
 
   # One character does not stop the others: these are for looking at, and a
   # missing dataset for one is no reason to lose the two that are present.
+  # Pictures on disk must carry the model that drew them. Without that,
+  # RENDER=0 puts today's title bar on yesterday's pictures -- a sheet that
+  # names a checkpoint it was not made with is worse than no sheet.
+  stamp=$OUT/$name/.model
   rendered=1
   if [ "$RENDER" = 0 ]; then
-    echo "  (RENDER=0: reusing $OUT/$name)"
+    was=$(cat "$stamp" 2>/dev/null || echo '')
+    if [ -z "$was" ]; then
+      echo "  !! RENDER=0 but $OUT/$name has no record of its model -- skipping"
+      echo "     (rendered before this check existed; re-run with RENDER=1)"
+      FAILED="$FAILED $name"; continue
+    fi
+    if [ "$was" != "$label" ]; then
+      echo "  !! RENDER=0: these pictures came from"
+      echo "       $was"
+      echo "     but $name now resolves to"
+      echo "       $label"
+      echo "     -- skipping rather than mislabelling. Re-run with RENDER=1."
+      FAILED="$FAILED $name"; continue
+    fi
+    echo "  (RENDER=0: reusing $OUT/$name, drawn by $was)"
   elif ! "$PY" demo_batch.py --config "$CONFIG" --checkpoint "$ck" "${ADOPT[@]}" \
         --ann "$ann" --img-dir "$imgs" --category "$cat_id" \
         --num-shots "$SHOTS" --per-cat "$PER" \
@@ -278,6 +296,7 @@ for name in $CHARS; do
     rendered=0
   fi
   if [ "$rendered" = 1 ]; then
+    [ "$RENDER" = 0 ] || printf '%s' "$label" > "$stamp"
     # One sheet per character: each support beside its own prediction, one row
     # per query. demo_batch writes two files per query, so five queries is ten
     # files with nothing saying which support produced which prediction.
