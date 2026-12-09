@@ -189,10 +189,10 @@ EOF
 # latest.pth says nothing on its own; the run directory is what identifies the
 # model, and this label goes in the sheet's title bar.
 ckpt_label () {
-  case "$(basename "$1")" in
-    latest.pth|best_*) echo "$(basename "$(dirname "$1")")/$(basename "$1")" ;;
-    *) basename "$1" ;;
-  esac
+  # Always parent/name. latest.pth, epoch_20.pth and best_PCK_epoch_40.pth are
+  # all written by every run; the directory is the only part that identifies
+  # which model this is.
+  echo "$(basename "$(dirname "$1")")/$(basename "$1")"
 }
 
 FAILED=
