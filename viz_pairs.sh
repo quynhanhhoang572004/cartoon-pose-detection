@@ -301,7 +301,7 @@ for name in $CHARS; do
     # per query. demo_batch writes two files per query, so five queries is ten
     # files with nothing saying which support produced which prediction.
     "$PY" tools/montage.py "$OUT/$name" -o "$OUT/sheet_$name.png" \
-          -t "$name  (category $cat_id, K=$SHOTS, $label)" || true
+          -t "$name  --  K=$SHOTS, support = pose nearest the query  --  $label" || true
   else
     echo "!! $name FAILED -- continuing"
     FAILED="$FAILED $name"

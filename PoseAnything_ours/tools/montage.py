@@ -75,7 +75,7 @@ def main():
         if sw:
             blank = np.full((a.row_height, sw, 3), BG, np.uint8)
             col = pad_to_width(sup, sw) if sup is not None else blank
-            panels.append(cv2.vconcat([label_bar(sw, 'support (nearest pose)'), col]))
+            panels.append(cv2.vconcat([label_bar(sw, 'support'), col]))
             panels.append(np.full((a.row_height + 24, 8, 3), BG, np.uint8))
         panels.append(cv2.vconcat([label_bar(qw, 'prediction'), pad_to_width(pred, qw)]))
         row = cv2.hconcat(panels)
