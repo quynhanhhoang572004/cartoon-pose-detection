@@ -6,6 +6,10 @@
 #   bash viz_pairs.sh mickey                 # one character
 #   bash viz_pairs.sh "mickey goofy" 8       # a set, 8 pairs each
 #
+# Each character is drawn by ITS OWN model: a held-out character by the run
+# that self-trained on it, a source character by the base checkpoint. The
+# search is automatic; CKPT_<name>=... overrides it, $CKPT sets the base.
+#
 # WHY NEAREST-POSE, AND WHY K=1
 # -----------------------------
 # The question these pictures answer is whether the model fails because the
@@ -25,16 +29,22 @@ PER=${2:-5}
 # Characters live in different jsons: the held-out ones have their own, the
 # source ones share coco_val.json. The category id is what tells them apart
 # once the json is open, which is why both travel together here.
-#   name|category id|coco json|image dir     -- relative to $ROOT unless absolute
+#   name|category id|coco json|image dir|self? -- paths relative to $ROOT
+#
+# The last field is what the character's pictures must come FROM. A held-out
+# character (self) was adapted by self-training, so showing it through the base
+# checkpoint shows a model that never saw it -- which looks like a failure of
+# the method rather than of the checkpoint choice. A source character (source)
+# is in the base model already and has no self-trained run of its own.
 ROWS="
-mickey|6|data/coco_mickey.json|data/mickey_eval/images
-minnie|8|data/coco_minnie.json|data/mickey_eval/images
-goofy|7|data/coco_goofy.json|data/goofy_eval/images
-tom|1|data/merged/coco_val.json|data/merged/images/val
-jerry|2|data/merged/coco_val.json|data/merged/images/val
-bugs_bunny|3|data/merged/coco_val.json|data/merged/images/val
-pink_panther|4|data/merged/coco_val.json|data/merged/images/val
-sylvester|5|data/merged/coco_val.json|data/merged/images/val
+mickey|6|data/coco_mickey.json|data/mickey_eval/images|self
+minnie|8|data/coco_minnie.json|data/mickey_eval/images|self
+goofy|7|data/coco_goofy.json|data/goofy_eval/images|self
+tom|1|data/merged/coco_val.json|data/merged/images/val|source
+jerry|2|data/merged/coco_val.json|data/merged/images/val|source
+bugs_bunny|3|data/merged/coco_val.json|data/merged/images/val|source
+pink_panther|4|data/merged/coco_val.json|data/merged/images/val|source
+sylvester|5|data/merged/coco_val.json|data/merged/images/val|source
 "
 
 KIN=${KIN:-/kaggle/input}
@@ -51,6 +61,7 @@ if [ -d "$KIN" ]; then
   : "${OUT:=/kaggle/working/viz}"
   : "${PY:=/kaggle/temp/env/bin/python}"
   find1 () { find "$KIN" -name "$1" 2>/dev/null | sort | head -1; }
+  : "${CKPT:=$(find1 cartoon_test_ckpt.pth)}"
   : "${CKPT:=$(find1 best_PCK_epoch_40.pth)}"
 else
   : "${OUT:=$ROOT/viz}"
@@ -61,8 +72,12 @@ fi
 : "${SHOTS:=1}"
 
 echo "=== checks ==="
-printf '  %-11s %s\n' checkpoint "$CKPT" out "$OUT" chars "$CHARS" 'pairs each' "$PER"
-[ -e "$CKPT" ] || { echo "MISSING: $CKPT -- set \$CKPT"; exit 1; }
+printf '  %-11s %s\n' 'ckpt (base)' "$CKPT" out "$OUT" chars "$CHARS" 'pairs each' "$PER"
+if [ -z "$CKPT" ] || [ ! -e "$CKPT" ]; then
+  echo "  (no base checkpoint: $CKPT) -- fine while every character below has"
+  echo "  a self-trained one of its own; set \$CKPT if one does not"
+  CKPT=
+fi
 cd "$OURS"
 "$PY" setup.py develop >/dev/null 2>&1 || true
 export MPLBACKEND=Agg
@@ -117,6 +132,36 @@ resolve_imgs () {  # resolve_imgs <relative dir> <resolved json>
   return 0
 }
 
+# The self-trained checkpoint for a character, if there is one. $CKPT is only
+# the fallback: it is the base model, which is right for a source character and
+# wrong for a held-out one.
+#
+#   CKPT_mickey=/path/to/latest.pth bash viz_pairs.sh mickey
+#
+# overrides the search, which is by PATH pattern (a run directory carrying the
+# character's name), never by bare filename -- every run writes a latest.pth.
+char_ckpt () {  # char_ckpt <name>; prints a path, or nothing
+  v="CKPT_$1"
+  if [ -n "${!v:-}" ]; then echo "${!v}"; return 0; fi
+  {
+    for base in "$ROOT" "$KIN" /kaggle/working; do
+      [ -d "$base" ] || continue
+      find "$base" -path "*selftrain*$1*/latest.pth" 2>/dev/null | sort
+      find "$base" -path "*selftrain*$1*/best_PCK_epoch_*.pth" 2>/dev/null | sort
+    done
+  } | head -1
+  return 0
+}
+
+# latest.pth says nothing on its own; the run directory is what identifies the
+# model, and this label goes in the sheet's title bar.
+ckpt_label () {
+  case "$(basename "$1")" in
+    latest.pth|best_*) echo "$(basename "$(dirname "$1")")/$(basename "$1")" ;;
+    *) basename "$1" ;;
+  esac
+}
+
 FAILED=
 for name in $CHARS; do
   row=$(printf '%s\n' "$ROWS" | grep "^$name|" || true)
@@ -138,11 +183,27 @@ for name in $CHARS; do
     fi
     FAILED="$FAILED $name"; continue
   fi
-  printf '  %-6s %s\n' ann "$ann" imgs "$imgs"
+  # Which model draws these pictures is a result, not a detail: say it here
+  # and put it in the sheet, so a picture can never be read against the wrong
+  # checkpoint later.
+  kind=$(echo "$row" | cut -d'|' -f5)
+  ck=$(char_ckpt "$name")
+  if [ -z "$ck" ]; then
+    ck=$CKPT
+    if [ "$kind" = self ]; then
+      echo "  !! no self-trained checkpoint found for $name -- falling back to"
+      echo "     the BASE model, which never saw this character. Set CKPT_$name=..."
+    fi
+  fi
+  if [ -z "$ck" ] || [ ! -e "$ck" ]; then
+    echo "!! no checkpoint for $name (tried '$ck') -- skipping. Set CKPT_$name=..."
+    FAILED="$FAILED $name"; continue
+  fi
+  printf '  %-6s %s\n' ann "$ann" imgs "$imgs" ckpt "$ck"
 
   # One character does not stop the others: these are for looking at, and a
   # missing dataset for one is no reason to lose the two that are present.
-  if "$PY" demo_batch.py --config "$CONFIG" --checkpoint "$CKPT" \
+  if "$PY" demo_batch.py --config "$CONFIG" --checkpoint "$ck" \
         --ann "$ann" --img-dir "$imgs" --category "$cat_id" \
         --num-shots "$SHOTS" --per-cat "$PER" \
         --outdir "$OUT/$name" 2>&1 | tail -6; then
@@ -150,7 +211,7 @@ for name in $CHARS; do
     # per query. demo_batch writes two files per query, so five queries is ten
     # files with nothing saying which support produced which prediction.
     "$PY" tools/montage.py "$OUT/$name" -o "$OUT/sheet_$name.png" \
-          -t "$name  (category $cat_id, K=$SHOTS, $(basename "$CKPT"))" || true
+          -t "$name  (category $cat_id, K=$SHOTS, $(ckpt_label "$ck"))" || true
   else
     echo "!! $name FAILED -- continuing"
     FAILED="$FAILED $name"
