@@ -23,6 +23,7 @@ lower --conf (0.03), raise --fps (3). Fewer/cleaner: opposite.
 """
 import argparse
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -51,11 +52,23 @@ def download(url, workdir, cache=None):
     # YouTube now blocks the default clients ("video not available") + skips many
     # formats under the SABR experiment; forcing these clients restores format 18
     # (360p combined), which is plenty for cartoon pose frames.
-    subprocess.run([
-        'yt-dlp', '--no-playlist',   # a "watch?v=...&list=..." link is ONE video
-        '--extractor-args', 'youtube:player_client=tv,ios,web,android',
-        '-f', '18/best[height<=720]/best',
-        '--merge-output-format', 'mp4', '-o', out, url], check=True)
+    # YouTube now solves an "n challenge" in JavaScript before it will hand
+    # over any real format, and yt-dlp only auto-enables deno. Without a
+    # runtime every format is skipped and the error says the video does not
+    # exist, which sends you looking in the wrong place entirely.
+    cmd = ['yt-dlp', '--no-update',
+           '--no-playlist',   # a "watch?v=...&list=..." link is ONE video
+           ]
+    for rt in ('deno', 'node', 'bun'):
+        if shutil.which(rt):
+            cmd += ['--js-runtimes', rt]
+            break
+    # Format 18 (360p with audio) was retired; what is left is DASH, video and
+    # audio in separate streams. Audio is of no use for mining frames, so a
+    # video-only stream is a perfectly good last resort rather than a failure.
+    cmd += ['-f', '18/b[height<=720]/bv*[height<=720]/bv*/b',
+            '--merge-output-format', 'mp4', '-o', out, url]
+    subprocess.run(cmd, check=True)
     return out
 
 
