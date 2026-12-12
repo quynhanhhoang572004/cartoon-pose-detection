@@ -20,11 +20,39 @@ Does the three things a single pass over a video cannot do well:
      --dedup-sim are the same picture to the model, and the second one
      teaches it nothing.
 
+With --crop it does all three PER CHARACTER instead of per frame. An
+open-vocabulary detector finds the characters, and every decision above is
+then made on a crop holding one of them. This matters most where the two
+characters share the screen, which in a Mickey-and-Minnie cartoon is most of
+the time: asked which character a frame showing both of them is, CLIP can
+only be wrong, and such a frame is otherwise thrown away.
+
+The detector only localises; it never names anyone. Open-vocabulary detection
+on cartoons is not reliable enough to tell two mice apart, so its prompts are
+deliberately generic and identity is decided by CLIP on the crop.
+
+MEASURED, AND IT DOES NOT WORK ON THIS DATA. On 60 Mickey-and-Minnie frames,
+yolov8s-worldv2 found no box at all in 50 of them: it is trained on photos and
+a flat cartoon is out of its distribution. Of the 7 crops that survived, one
+full-body Minnie -- bow, polka-dot dress, heels -- was filed as Mickey, and a
+head close-up passed --body-thresh 0.5. So on cartoons this path fails three
+times over: detection, identity, and the full-body check.
+
+Keep --crop for a character a detector can actually find. For Mickey and
+Minnie, do not separate them automatically at all: annotate the whole frames
+in CVAT with one label per character. CVAT holds several instances per image,
+COCO wants exactly that, and a human telling two mice apart is the only part
+of this that is reliable. It also avoids the reason split_mickey_minnie.py had
+to exist -- both characters sharing one CVAT label.
+
 Nothing is deleted: every rejected frame moves to <out>/_rejected/<reason>/.
 
   python refilter_clip.py --dir data/mickey_batch2 data/minnie_batch2 \
       --char "mickey mouse" "minnie mouse" \
       --body-thresh 0.65 --dedup-sim 0.93
+
+  python refilter_clip.py --dir data/mm_pool --crop \
+      --char "mickey mouse" "minnie mouse" --out data/mm_crops
 """
 import argparse
 import re
@@ -32,12 +60,23 @@ import shutil
 from pathlib import Path
 
 import cv2
+import numpy as np
 import torch
 from PIL import Image
 
 
 def slug(s):
     return re.sub(r'[^a-z0-9]+', '_', s.lower()).strip('_')
+
+
+def iou(a, b):
+    ix = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    if inter == 0:
+        return 0.0
+    ar = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / ar if ar else 0.0
 
 
 def main():
@@ -67,6 +106,22 @@ def main():
     ap.add_argument('--dedup-sim', type=float, default=0.93,
                     help='drop a frame whose CLIP embedding is this close to '
                          'one already kept; 1.0 disables')
+    ap.add_argument('--crop', action='store_true',
+                    help='detect the characters and judge each CROP instead of '
+                         'the whole frame, so a frame holding both of them '
+                         'yields one image per character instead of none')
+    ap.add_argument('--detector', default='yolov8s-worldv2.pt')
+    ap.add_argument('--det-classes', nargs='+',
+                    default=['cartoon character', 'cartoon mouse',
+                             'cartoon animal character'],
+                    help='what the detector looks for. Deliberately generic: '
+                         'it localises, CLIP decides who it is.')
+    ap.add_argument('--det-conf', type=float, default=0.05)
+    ap.add_argument('--min-box', type=float, default=0.18,
+                    help='drop boxes shorter than this fraction of the frame '
+                         'height; tiny ones carry no usable pose')
+    ap.add_argument('--pad', type=float, default=0.08,
+                    help='margin around a box, as a fraction of its size')
     a = ap.parse_args()
 
     import clip
@@ -111,6 +166,42 @@ def main():
         shutil.move(str(p), str(d / p.name))
         counts[why] += 1
 
+    detector = None
+    if a.crop:
+        from ultralytics import YOLOWorld
+        detector = YOLOWorld(a.detector)
+        detector.set_classes(a.det_classes)
+        counts['nobox'] = 0
+        print('[detector] %s looking for: %s' % (a.detector, ', '.join(a.det_classes)))
+
+    def boxes_in(img):
+        """Character boxes, padded and clipped, largest first."""
+        H, W = img.shape[:2]
+        r = detector.predict(img, conf=a.det_conf, verbose=False)[0]
+        out = []
+        for b in r.boxes.xyxy.cpu().numpy():
+            x1, y1, x2, y2 = b
+            if (y2 - y1) < a.min_box * H:
+                continue
+            px, py = a.pad * (x2 - x1), a.pad * (y2 - y1)
+            out.append((max(0, int(x1 - px)), max(0, int(y1 - py)),
+                        min(W, int(x2 + px)), min(H, int(y2 + py))))
+        # One character picked up by two of the generic prompts arrives as two
+        # near-identical boxes; keep the larger and drop anything overlapping it.
+        out.sort(key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)
+        keep = []
+        for b in out:
+            if all(iou(b, k) < 0.5 for k in keep):
+                keep.append(b)
+        return keep
+
+    def embed(img_bgr):
+        pil = Image.fromarray(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB))
+        im = preprocess(pil).unsqueeze(0).to(device)
+        with torch.no_grad():
+            f = model.encode_image(im)
+            return f / f.norm(dim=-1, keepdim=True)
+
     seen = {c: [] for c in a.char}      # kept embeddings, for the dedup check
     kept = {c: 0 for c in a.char}
 
@@ -120,44 +211,69 @@ def main():
         img = cv2.imread(str(p))
         if img is None:
             continue
-        pil = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
-        im = preprocess(pil).unsqueeze(0).to(device)
-        with torch.no_grad():
-            f = model.encode_image(im)
-            f = f / f.norm(dim=-1, keepdim=True)
-            pp = (100 * f @ presence.T).softmax(-1)[0]
-            bb = (100 * f @ body.T).softmax(-1)[0]
-            ss = (100 * f @ solo.T).softmax(-1)[0]
 
-        probs = pp[:len(a.char)]
-        win = int(probs.argmax())
-        best = float(probs[win])
-        runner = float(probs.sort(descending=True).values[1]) if len(a.char) > 1 else 0.0
-        if int(pp.argmax()) >= len(a.char) or best < a.char_thresh:
-            reject(p, 'nochar')
-            continue
-        if len(a.char) > 1 and best - runner < a.margin:
-            reject(p, 'ambiguous')
-            continue
-        if int(bb.argmax()) != 0 or float(bb[0]) < a.body_thresh:
-            reject(p, 'notbody')
-            continue
-        if a.solo_thresh > 0 and float(ss[0]) < a.solo_thresh:
-            reject(p, 'multi')
-            continue
-
-        char = a.char[win]
-        if a.dedup_sim < 1.0 and seen[char]:
-            sims = torch.cat(seen[char]) @ f.T
-            if float(sims.max()) >= a.dedup_sim:
-                reject(p, 'dup')
+        if detector is not None:
+            crops = [(img[y1:y2, x1:x2], '_b%d' % j)
+                     for j, (x1, y1, x2, y2) in enumerate(boxes_in(img))]
+            if not crops:
+                reject(p, 'nobox')
                 continue
-        seen[char].append(f)
+        else:
+            crops = [(img, '')]
 
-        dst = out_root / slug(char)
-        dst.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(p), str(dst / p.name))
-        kept[char] += 1
+        placed = False
+        for crop, tag in crops:
+            if crop.size == 0:
+                continue
+            f = embed(crop)
+            with torch.no_grad():
+                pp = (100 * f @ presence.T).softmax(-1)[0]
+                bb = (100 * f @ body.T).softmax(-1)[0]
+                ss = (100 * f @ solo.T).softmax(-1)[0]
+
+            probs = pp[:len(a.char)]
+            win = int(probs.argmax())
+            best = float(probs[win])
+            runner = (float(probs.sort(descending=True).values[1])
+                      if len(a.char) > 1 else 0.0)
+            if int(pp.argmax()) >= len(a.char) or best < a.char_thresh:
+                why = 'nochar'
+            elif len(a.char) > 1 and best - runner < a.margin:
+                why = 'ambiguous'
+            elif int(bb.argmax()) != 0 or float(bb[0]) < a.body_thresh:
+                why = 'notbody'
+            elif a.solo_thresh > 0 and float(ss[0]) < a.solo_thresh:
+                why = 'multi'
+            else:
+                why = None
+
+            char = a.char[win]
+            if why is None and a.dedup_sim < 1.0 and seen[char]:
+                if float((torch.cat(seen[char]) @ f.T).max()) >= a.dedup_sim:
+                    why = 'dup'
+
+            if why is not None:
+                if detector is not None:
+                    # A rejected crop is worth keeping only as evidence about a
+                    # threshold, and only the whole frame can be moved once.
+                    d = rej_root / why
+                    d.mkdir(parents=True, exist_ok=True)
+                    cv2.imwrite(str(d / (p.stem + tag + '.jpg')), crop)
+                    counts[why] += 1
+                continue
+
+            seen[char].append(f)
+            dst = out_root / slug(char)
+            dst.mkdir(parents=True, exist_ok=True)
+            if detector is not None:
+                cv2.imwrite(str(dst / (p.stem + tag + '.jpg')), crop)
+            else:
+                shutil.move(str(p), str(dst / p.name))
+            kept[char] += 1
+            placed = True
+
+        if detector is None and not placed:
+            reject(p, why)
 
     print()
     print('[done]')
@@ -165,6 +281,8 @@ def main():
         print('  %-16s %4d  -> %s' % (c, kept[c], out_root / slug(c)))
     print('  rejected: ' + ', '.join('%d %s' % (v, k) for k, v in counts.items()))
     print('  nothing deleted; see %s' % rej_root)
+    if detector is not None:
+        print('  source frames left untouched in %s' % ', '.join(a.dir))
 
 
 if __name__ == '__main__':

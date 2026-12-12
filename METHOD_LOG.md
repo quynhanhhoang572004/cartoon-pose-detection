@@ -451,3 +451,32 @@ Một điều nữa: vòng Mickey này train với `STALE_CATS=6` để gỡ 103
 category 6 cũ (trong đó có 43 hình Minnie bị dán nhãn Mickey) ra khỏi
 `coco_train.json`. Vòng Minnie phải gỡ **cả 6 lẫn 8**, vì những annotation sai
 nhãn đó chính là Minnie.
+
+## 2026-12-12 · Tách Mickey/Minnie tự động: không làm được
+
+Khai thác 3 tập Mickey Mouse (2013, style khác hẳn dữ liệu cũ) được 1655 frame
+sau khi lọc mờ và trùng. Vì Mickey và Minnie gần như luôn cùng khung hình, thử
+tách tự động bằng hai đường, cả hai đều hỏng — đo trên 60 frame mẫu:
+
+| bước | kết quả |
+|---|---|
+| YOLO-World `yolov8s-worldv2` khoanh nhân vật | **50/60 frame không ra box nào** |
+| CLIP phân biệt Mickey/Minnie trên crop | Minnie (nơ, váy chấm bi, giày cao gót) bị gán **Mickey** |
+| CLIP lọc full-body trên crop | một ảnh cận mặt lọt qua `--body-thresh 0.5` |
+
+YOLO-World huấn luyện trên ảnh thật; hoạt hình phẳng nằm ngoài phân bố của nó.
+
+Trước đó, lọc toàn khung với `--solo-thresh 0.5` loại **684/1110** ảnh vì "có
+hơn một nhân vật" — đúng về mặt kỹ thuật và vô dụng về mặt thực tế, vì đây là
+phim có hai nhân vật chính.
+
+**Kết luận: không tách tự động.** Để nguyên khung hình, annotate trong CVAT với
+**hai label riêng**, mỗi nhân vật một skeleton + một bbox. CVAT chứa nhiều
+instance trên một ảnh và COCO cần đúng như vậy. Đây cũng là cách tránh lặp lại
+lý do `split_mickey_minnie.py` phải ra đời: lần trước cả hai dùng chung một
+label nên về sau phải tách tay bằng danh sách filename.
+
+Hệ quả thứ hai, quan trọng hơn: **đừng crop ảnh dùng để label tay.** PCK chuẩn
+hoá bằng `max(bbox_w, bbox_h)`; nếu crop rồi coi cả ảnh là bbox thì mẫu số trở
+thành sai số của detector, và số đo không còn so được với Goofy/Mickey cũ vốn
+dùng box vẽ tay.
