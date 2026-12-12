@@ -95,11 +95,13 @@ def main():
     ap.add_argument('--char-thresh', type=float, default=0.55,
                     help='min probability for the winning character')
     ap.add_argument('--margin', type=float, default=0.15,
-                    help='how far the winner must beat the runner-up. This is '
-                         'what separates Mickey from Minnie; a frame inside '
-                         'the margin is ambiguous and is rejected.')
+                    help='how far the winner must beat the runner-up. A frame '
+                         'inside the margin is ambiguous and is rejected; 0 '
+                         'sends every frame to whichever character scored '
+                         'higher, for sorting by hand afterwards.')
     ap.add_argument('--body-thresh', type=float, default=0.65,
-                    help='min probability the frame is a full body, head to feet')
+                    help='min probability the frame is a full body, head to '
+                         'feet; 0 disables the check')
     ap.add_argument('--solo-thresh', type=float, default=0.5,
                     help='min probability only one character is in frame; '
                          '0 disables the check')
@@ -238,9 +240,10 @@ def main():
                       if len(a.char) > 1 else 0.0)
             if int(pp.argmax()) >= len(a.char) or best < a.char_thresh:
                 why = 'nochar'
-            elif len(a.char) > 1 and best - runner < a.margin:
+            elif len(a.char) > 1 and a.margin > 0 and best - runner < a.margin:
                 why = 'ambiguous'
-            elif int(bb.argmax()) != 0 or float(bb[0]) < a.body_thresh:
+            elif a.body_thresh > 0 and (int(bb.argmax()) != 0
+                                        or float(bb[0]) < a.body_thresh):
                 why = 'notbody'
             elif a.solo_thresh > 0 and float(ss[0]) < a.solo_thresh:
                 why = 'multi'
