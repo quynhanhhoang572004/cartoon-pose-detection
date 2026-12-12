@@ -92,10 +92,21 @@ if [ -d "$KIN" ] && [ -z "${ROOT:-}" ]; then
   }
 
   : "${BASE:=$(kfind best_PCK_epoch_40.pth)}"
-  : "${CHR_IMGS:=$(dirname "$(kfind mickey_mouse_00078.jpg "$KEVAL")")}"
-  : "${UNLAB:=$(dirname "$CHR_IMGS")/unlabeled}"
   : "${LBL_COCO:=$(kfind coco_train.json)}"
   : "${EVAL_COCO:=$(kfind "coco_${NAME}.json" "$KEVAL")}"
+  # The character's image dir used to be found by looking for a hardcoded
+  # mickey_mouse_00078.jpg, so every other character's run depended on one of
+  # Mickey's files being attached. Ask the character's OWN json instead: take a
+  # file_name out of it and find the directory that holds that file.
+  if [ -z "${CHR_IMGS:-}" ] && [ -n "${EVAL_COCO:-}" ]; then
+    EV_FIRST=$("$PY" - "$EVAL_COCO" <<'EOF' 2>/dev/null
+import json, sys
+print(json.load(open(sys.argv[1]))['images'][0]['file_name'])
+EOF
+)
+    [ -n "$EV_FIRST" ] && CHR_IMGS=$(dirname "$(kfind "$EV_FIRST" "$KEVAL")")
+  fi
+  : "${UNLAB:=$(dirname "$CHR_IMGS")/unlabeled}"
   # The training images sit beside coco_train.json, but the depth has moved
   # between dataset versions.
   if [ -z "${LBL_IMGS:-}" ]; then
