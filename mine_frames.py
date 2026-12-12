@@ -10,6 +10,7 @@ then merge into the current dataset later.
   pip install yt-dlp opencv-python numpy ultralytics   # ffmpeg on PATH
   python mine_frames.py \
     --url https://www.youtube.com/watch?v=WDrAKCf6_Sg \
+    --video /tmp/ep.mp4 \
     --outdir data/pink_panther_batch2 \
     --prefix pink_panther_b2 \
     --detector yolov8s-worldv2.pt \
@@ -32,8 +33,21 @@ import torch
 from PIL import Image
 
 
-def download(url, workdir):
-    out = os.path.join(workdir, 'video.mp4')
+def download(url, workdir, cache=None):
+    """Download the video, or reuse `cache` if it is already there.
+
+    Two characters in one episode means running this twice, and the download
+    is by far the slowest step. Pointing both runs at the same --video makes
+    the second one start at the frame extraction.
+    """
+    if cache:
+        if os.path.exists(cache):
+            print(f'[download] reusing {cache}')
+            return cache
+        os.makedirs(os.path.dirname(os.path.abspath(cache)) or '.', exist_ok=True)
+        out = cache
+    else:
+        out = os.path.join(workdir, 'video.mp4')
     # YouTube now blocks the default clients ("video not available") + skips many
     # formats under the SABR experiment; forcing these clients restores format 18
     # (360p combined), which is plenty for cartoon pose frames.
@@ -98,6 +112,10 @@ class ClipFilter:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--url', required=True)
+    ap.add_argument('--video', metavar='PATH',
+                    help='keep the download here and reuse it on the next run; '
+                         'mining a second character from one episode otherwise '
+                         'downloads the whole thing again')
     ap.add_argument('--outdir', required=True)
     ap.add_argument('--prefix', default='frame')
     ap.add_argument('--fps', type=float, default=2.0)
@@ -123,7 +141,7 @@ def main():
         print(f'[clip] {a.clip_model} on {device}, character="{a.char}"')
 
     with tempfile.TemporaryDirectory() as work:
-        video = download(a.url, work)
+        video = download(a.url, work, a.video)
         frames = extract(video, work, a.fps)
         print(f'[extract] {len(frames)} raw frames')
 
