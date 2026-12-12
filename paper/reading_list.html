@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CAPE Reading List</title>
+<meta name="claude:search" content="A reading list for a cartoon category-agnostic pose estimation paper with source-free domain adaptation. It splits papers into ones to run as baselines, ones to read for writing the method and related work, and datasets that could become extra target domains. Each entry says what to take from it and whether code is available. Looks like a research bibliography or literature review tracker.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root{
+  --bg:#f6f4ef; --panel:#fffefb; --fg:#1b1a17; --muted:#6a655c; --line:#ddd7cb;
+  --accent:#9a3412; --accent-soft:#f3e3d8; --ok:#2f6b4f; --ok-soft:#dfece5;
+  --warn:#7a5c12; --warn-soft:#f2e9d2;
+  --mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+  --sans:Inter,system-ui,-apple-system,Segoe UI,sans-serif;
+  --disp:"Space Grotesk",Inter,system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#17160f; --panel:#201e17; --fg:#eceadf; --muted:#a39d8e; --line:#35322a;
+  --accent:#e8824f; --accent-soft:#3a251a; --ok:#7fc49f; --ok-soft:#1e2d25;
+  --warn:#d9b962; --warn-soft:#2e2718; color-scheme:dark;
+}}
+:root[data-theme="dark"]{
+  --bg:#17160f; --panel:#201e17; --fg:#eceadf; --muted:#a39d8e; --line:#35322a;
+  --accent:#e8824f; --accent-soft:#3a251a; --ok:#7fc49f; --ok-soft:#1e2d25;
+  --warn:#d9b962; --warn-soft:#2e2718; color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--sans);
+     font-size:15px;line-height:1.6;-webkit-font-smoothing:antialiased}
+.wrap{max-width:900px;margin:0 auto;
+      padding-left:max(16px,env(safe-area-inset-left,0px));
+      padding-right:max(16px,env(safe-area-inset-right,0px));
+      padding-block:40px 72px}
+header{border-bottom:2px solid var(--fg);padding-bottom:20px;margin-bottom:8px}
+h1{font-family:var(--disp);font-size:clamp(26px,5vw,38px);line-height:1.1;
+   margin:0 0 10px;text-wrap:balance;letter-spacing:-.02em}
+.sub{color:var(--muted);margin:0;max-width:62ch}
+.meta{font-family:var(--mono);font-size:12px;color:var(--muted);margin-top:14px}
+h2{font-family:var(--disp);font-size:20px;margin:44px 0 4px;letter-spacing:-.01em}
+h2 .n{color:var(--accent);font-family:var(--mono);font-size:14px;margin-right:8px}
+.lede{color:var(--muted);margin:0 0 18px;max-width:68ch}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+      padding:16px 18px;margin-bottom:12px}
+.card h3{font-family:var(--disp);font-size:16px;margin:0 0 2px;line-height:1.3}
+.card h3 a{color:inherit;text-decoration:none;border-bottom:1.5px solid var(--accent)}
+.card h3 a:hover{color:var(--accent)}
+.venue{font-family:var(--mono);font-size:12px;color:var(--muted);margin:0 0 10px}
+.take{margin:0}
+.take b{color:var(--accent);font-weight:600}
+.tags{margin-top:11px;display:flex;flex-wrap:wrap;gap:6px}
+.tag{font-family:var(--mono);font-size:11px;padding:2px 8px;border-radius:99px;
+     border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.tag.code{background:var(--ok-soft);color:var(--ok);border-color:transparent}
+.tag.nocode{background:var(--warn-soft);color:var(--warn);border-color:transparent}
+.tag.key{background:var(--accent-soft);color:var(--accent);border-color:transparent}
+.note{border-left:3px solid var(--accent);background:var(--accent-soft);
+      padding:12px 16px;border-radius:0 8px 8px 0;margin:16px 0}
+.note p{margin:0}
+table{width:100%;border-collapse:collapse;margin:14px 0 4px;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-family:var(--mono);font-size:11px;text-transform:uppercase;
+   letter-spacing:.06em;color:var(--muted);font-weight:500}
+td.when{font-family:var(--mono);white-space:nowrap;color:var(--muted)}
+.scroll{overflow-x:auto}
+footer{margin-top:52px;padding-top:18px;border-top:1px solid var(--line);
+       color:var(--muted);font-size:13px}
+code{font-family:var(--mono);font-size:.9em;background:var(--accent-soft);
+     color:var(--accent);padding:1px 5px;border-radius:4px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>Reading list for the cartoon CAPE paper</h1>
+  <p class="sub">Few-shot category-agnostic pose estimation on cartoon characters,
+     adapted to unseen characters without source data. Every entry says what to
+     take from it, so none of them has to be read twice.</p>
+  <p class="meta">Base model: PoseAnything · Target: Q1 applied journal (ESWA / KBS / Neurocomputing)</p>
+</header>
+
+<h2><span class="n">01</span>Run as a baseline</h2>
+<p class="lede">Ordered by whether the code will actually run, not by how recent
+   the paper is. A reviewer wants one external CAPE method compared on your
+   split; two is generous.</p>
+
+<div class="card">
+  <h3><a href="https://github.com/matanr/capex">CapeX</a></h3>
+  <p class="venue">ICLR 2025 · github.com/matanr/capex</p>
+  <p class="take"><b>Run this one first.</b> Code is confirmed public and the
+     method is close enough to PoseAnything that your MP-100-style data loader
+     transfers. It represents the pose-as-graph-prompt line of work.</p>
+  <div class="tags"><span class="tag code">code confirmed</span><span class="tag key">first choice</span></div>
+</div>
+
+<div class="card">
+  <h3><a href="https://github.com/tiny-smart/SCAPE">SCAPE</a></h3>
+  <p class="venue">ECCV 2024 · github.com/tiny-smart/SCAPE</p>
+  <p class="take">A deliberately simple, strong CAPE baseline. Useful precisely
+     because it is plain: if your adaptation helps SCAPE as well as
+     PoseAnything, the claim that the contribution is backbone-independent
+     stops being an argument and becomes a measurement.</p>
+  <div class="tags"><span class="tag code">code confirmed</span></div>
+</div>
+
+<div class="card">
+  <h3><a href="https://arxiv.org/abs/2411.16665">EdgeCape</a> — <span style="font-weight:400">Edge Weight Prediction for CAPE</span></h3>
+  <p class="venue">ICLR 2026 · <a href="https://orhir.github.io/edge_cape">orhir.github.io/edge_cape</a></p>
+  <p class="take"><b>The biggest reviewer risk.</b> Same authors as PoseAnything,
+     and it improves exactly the model you build on by learning skeleton edge
+     weights. Expect "why not use EdgeCape as the backbone?". Your answer is
+     already evidenced: the adaptation touches no part of the CAPE model —
+     <code>diff</code> shows one changed file, 185 lines in the keypoint head —
+     so it composes with EdgeCape rather than competing with it.</p>
+  <div class="tags"><span class="tag key">must address</span><span class="tag">closest codebase</span></div>
+</div>
+
+<div class="card">
+  <h3>GenCape · CapeLLM · CapeNext</h3>
+  <p class="venue">2025–2026</p>
+  <p class="take">Cite in Related Work to show the field is current. No need to
+     run them; none is close enough to your contribution to be the comparison a
+     reviewer asks for.</p>
+  <div class="tags"><span class="tag">cite only</span></div>
+</div>
+
+<h2><span class="n">02</span>Read for the Method section</h2>
+<p class="lede">These shape how the paper argues, not what it compares against.</p>
+
+<div class="card">
+  <h3><a href="https://arxiv.org/pdf/2308.13954">POST — Prior-guided Source-free Domain Adaptation for Human Pose Estimation</a></h3>
+  <p class="venue">ICCV 2023</p>
+  <p class="take"><b>The closest paper to your main contribution.</b> Same shape
+     of argument: no source data, generate pseudo-labels, filter them, self-train,
+     prove it worked. Take three things — how it justifies the source-free
+     constraint as realistic rather than self-imposed; how it validates
+     pseudo-label quality <em>before</em> using them (you have the equivalent
+     numbers already: 0.874 PCK on kept labels, LOO support loss 0.520 → 0.372);
+     and how its ablation separates each component's contribution. Your
+     difference to state plainly: it uses a human pose prior to filter, you use
+     support-ensemble agreement plus an embedding filter — which is what lets
+     your method work on a cartoon mouse, where no human prior applies.</p>
+  <div class="tags"><span class="tag key">read first</span><span class="tag">must cite</span></div>
+</div>
+
+<div class="card">
+  <h3><a href="https://orhir.github.io/pose-anything">PoseAnything</a></h3>
+  <p class="venue">Your base model</p>
+  <p class="take">Read for <b>notation</b>, not for ideas. Reuse its formalisation
+     of the CAPE setting — support/query, K-shot, skeleton graph — so a reviewer
+     who knows CAPE reads your Section 3 at a glance. Inventing new notation
+     only slows them down and invites suspicion.</p>
+  <div class="tags"><span class="tag">notation</span></div>
+</div>
+
+<div class="card">
+  <h3><a href="https://arxiv.org/pdf/2204.00172">A Unified Framework for Domain Adaptive Pose Estimation</a></h3>
+  <p class="venue">ECCV 2022</p>
+  <p class="take">Adapts across human, hand and animal pose — several target
+     domains, like your Goofy, Mickey and Minnie. Read it for <b>table layout</b>:
+     how to present many targets without the results table becoming unreadable.</p>
+  <div class="tags"><span class="tag">table design</span></div>
+</div>
+
+<div class="card">
+  <h3><a href="https://arxiv.org/pdf/2501.02773">Unsupervised Domain Adaptation for Occlusion Resilient Human Pose Estimation</a></h3>
+  <p class="venue">2025</p>
+  <p class="take">Mean-teacher self-training for pose, but <b>not source-free</b> —
+     it augments labelled source images. Useful as the contrast that makes your
+     constraint visible: cite it when explaining why methods needing source data
+     do not apply when the source set cannot be redistributed.</p>
+  <div class="tags"><span class="tag">contrast</span></div>
+</div>
+
+<h2><span class="n">03</span>Cartoon and stylised pose</h2>
+<p class="lede">Your data domain. Thin literature, which is an opportunity in the
+   Introduction rather than a gap to apologise for.</p>
+
+<div class="card">
+  <h3><a href="https://openaccess.thecvf.com/content/WACV2022/papers/Chen_Transfer_Learning_for_Pose_Estimation_of_Illustrated_Characters_WACV_2022_paper.pdf">Transfer Learning for Pose Estimation of Illustrated Characters</a></h3>
+  <p class="venue">WACV 2022 · Chen &amp; Zwicker</p>
+  <p class="take">The foundational work for pose on drawn characters, and the
+     source of the <a href="https://astro.paperswithcode.com/dataset/bizarre-pose-dataset">Bizarre Pose Dataset</a>
+     (≈4,000 anime illustrations, 17 COCO keypoints). <b>That dataset is a free
+     third target domain</b> — already annotated, so it adds a row to your main
+     table without a single hand-labelled frame.</p>
+  <div class="tags"><span class="tag key">free extra domain</span><span class="tag code">data public</span></div>
+</div>
+
+<div class="card">
+  <h3><a href="https://arxiv.org/pdf/2503.15586">AniDiffusion</a></h3>
+  <p class="venue">2025</p>
+  <p class="take">135 cartoon characters with per-frame keypoints, including
+     <b>non-humanoid topologies</b> (insects, marine creatures). Directly supports
+     the category-agnostic framing: a method that needs a human skeleton prior
+     cannot touch this data, and yours can.</p>
+  <div class="tags"><span class="tag">verify licence</span></div>
+</div>
+
+<div class="card">
+  <h3><a href="https://arxiv.org/pdf/2507.20368">MagicAnime</a></h3>
+  <p class="venue">2025</p>
+  <p class="take">Large-scale cartoon video with 133 full-body keypoints per
+     frame. Aimed at animation generation, so cite it as evidence that cartoon
+     pose annotation matters to a live application area, rather than as a
+     competing method.</p>
+  <div class="tags">
+    <span class="tag">cite only</span></div>
+</div>
+
+<h2><span class="n">04</span>What is not on this list</h2>
+<div class="note">
+  <p><b>Two recent papers from the journal you are submitting to.</b> Every paper
+     above is a conference paper, and a journal expects a different shape:
+     Related Work roughly twice as long, an explicit practical-significance
+     section, and a far more detailed Experiments section. Writing to conference
+     proportions and submitting to a journal is a common desk-reject. Find them
+     on ScienceDirect — target journal, 2024–2025, "pose estimation" or "domain
+     adaptation" — and use them for section structure and length only. The papers
+     above give you the content; those two give you the shape.</p>
+</div>
+
+<h2><span class="n">05</span>Order to write in</h2>
+<p class="lede">Determined by what is already settled, not by the order sections
+   appear in the paper.</p>
+<div class="scroll">
+<table>
+  <tr><th>#</th><th>Section</th><th>Ready?</th><th>Why now</th></tr>
+  <tr><td class="when">1</td><td><b>Related Work</b></td><td>now</td>
+      <td>Depends on no experiment, and is the longest single piece of writing.</td></tr>
+  <tr><td class="when">2</td><td><b>Method</b></td><td>now</td>
+      <td>The code is frozen: one changed file in the model, plus the adaptation pipeline.</td></tr>
+  <tr><td class="when">3</td><td><b>Experiments</b></td><td>waiting</td>
+      <td>Needs the 100-epoch <code>attn_set</code> arm and the Minnie self-training run.</td></tr>
+  <tr><td class="when">4</td><td><b>Introduction</b></td><td>last</td>
+      <td>Write it once the contribution count is certain. Promising four and
+          delivering three means rewriting it.</td></tr>
+</table>
+</div>
+
+<footer>
+  Links open at the publisher or the authors' own pages. Where a venue is listed
+  without a repository, the code was not confirmed available at the time of
+  writing — check the project page before planning to run it.
+</footer>
+
+</div>
+</body>
+</html>
