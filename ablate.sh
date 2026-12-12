@@ -230,6 +230,21 @@ else
   # budget already spent, train zero iterations, and the measurement below would
   # report the OLD checkpoint as this variant's result. Archive, never delete --
   # a stale run may be the only copy of a number.
+  # A work dir does not survive a Kaggle session; the way to keep it is to
+  # version it into a dataset, which comes back mounted READ-ONLY under
+  # /kaggle/input. mmpose has to write into its work dir, so bring the
+  # checkpoint across -- --auto-resume only ever looks at $WORK/latest.pth.
+  if [ "$RESUME" = 1 ] && [ ! -e "$WORK/latest.pth" ] && [ -d "$KIN" ]; then
+    hits=$(find "$KIN" -path "*ablate_$VARIANT/latest.pth" 2>/dev/null | sort)
+    SRC=$([ -z "$hits" ] || printf '%s\n' "$hits" | sed -n 1p)
+    if [ -n "$SRC" ]; then
+      echo "    found $SRC"
+      echo "    copying into the writable work dir $WORK"
+      mkdir -p "$WORK"
+      cp "$SRC" "$WORK/latest.pth"
+    fi
+  fi
+
   RESUME_FLAG=()
   if [ "$RESUME" = 1 ] && [ -e "$WORK/latest.pth" ]; then
     # Resuming into a FINISHED run is the silent no-op this script exists to
