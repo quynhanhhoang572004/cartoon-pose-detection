@@ -5,6 +5,7 @@
 #   bash ablate.sh attnset               # train 100 epochs, measure, sweep K
 #   bash ablate.sh attnset 40            # same but 40 epochs
 #   bash ablate.sh attnset 0             # SKIP training, measure an existing run
+#   RESUME=1 bash ablate.sh attnset 100  # continue a run a session cut short
 #   bash ablate.sh mean ; bash ablate.sh attn ; bash ablate.sh attnset
 #
 # The variant is a parameter, never a file: adding one means adding a row to
@@ -162,6 +163,10 @@ if [ -z "${CKPT0:-}" ]; then
 fi
 : "${CKPT0:=$OURS/cartoon_test_ckpt.pth}"   # so the MISSING message names a path
 : "${KSWEEP:=1 3 5 10}"
+# RESUME=1 continues an interrupted run instead of archiving it. A 100-epoch
+# arm does not fit one Kaggle session, so this is the normal case, not a
+# recovery path.
+: "${RESUME:=0}"
 WORK=$OUT/ablate_$VARIANT
 
 echo "=== 0. checks ==="
@@ -225,10 +230,32 @@ else
   # budget already spent, train zero iterations, and the measurement below would
   # report the OLD checkpoint as this variant's result. Archive, never delete --
   # a stale run may be the only copy of a number.
-  if [ -e "$WORK/latest.pth" ]; then
+  RESUME_FLAG=()
+  if [ "$RESUME" = 1 ] && [ -e "$WORK/latest.pth" ]; then
+    # Resuming into a FINISHED run is the silent no-op this script exists to
+    # prevent: the runner loads latest.pth, sees the budget already spent,
+    # trains zero iterations, and the measurement below reports the old
+    # checkpoint as a fresh result. So read the epoch and refuse.
+    DONE=$("$PY" - "$WORK/latest.pth" <<'EOF'
+import sys, torch
+print(torch.load(sys.argv[1], map_location='cpu').get('meta', {}).get('epoch', 0))
+EOF
+)
+    WANT=${EPOCHS_ARG:-100}
+    echo "    resuming $WORK at epoch ${DONE:-?} of $WANT"
+    if [ -n "$DONE" ] && [ "$DONE" -ge "$WANT" ] 2>/dev/null; then
+      echo "    !! already at epoch $DONE of $WANT -- nothing left to train."
+      echo "       Measure it with: bash $(basename "$SELF") $VARIANT 0"
+      exit 1
+    fi
+    RESUME_FLAG=(--auto-resume)
+  elif [ -e "$WORK/latest.pth" ]; then
     STALE=$WORK.stale.$(date +%Y%m%d-%H%M%S)
     echo "    !! $WORK already holds a run; moving it to $STALE"
+    echo "       (RESUME=1 would have continued it instead)"
     mv "$WORK" "$STALE"
+  elif [ "$RESUME" = 1 ]; then
+    echo "    RESUME=1 but $WORK/latest.pth is not there -- training from scratch"
   fi
   T0=$(date +%s)
   CFG_OPTS=(load_from="$CKPT0" "${DATA_OPTS[@]}")
@@ -241,10 +268,10 @@ else
   if [ "$GPUS" -gt 1 ]; then
     CFG_OPTS+=(find_unused_parameters=True)
     "$PY" -m torch.distributed.run --nproc_per_node="$GPUS" --master_port="$PORT" \
-      train.py --config "$CFGPATH" --work-dir "$WORK" \
+      train.py --config "$CFGPATH" --work-dir "$WORK" "${RESUME_FLAG[@]}" \
       --launcher pytorch --cfg-options "${CFG_OPTS[@]}"
   else
-    "$PY" train.py --config "$CFGPATH" --work-dir "$WORK" \
+    "$PY" train.py --config "$CFGPATH" --work-dir "$WORK" "${RESUME_FLAG[@]}" \
       --cfg-options "${CFG_OPTS[@]}"
   fi
   # Prove training happened before trusting any number that follows.
