@@ -6,6 +6,7 @@
 #   bash ablate.sh attnset 40            # same but 40 epochs
 #   bash ablate.sh attnset 0             # SKIP training, measure an existing run
 #   RESUME=1 bash ablate.sh attnset 100  # continue a run a session cut short
+#   RESUME=1 RESUME_FROM=/kaggle/input/<dataset> bash ablate.sh attnset 100
 #   bash ablate.sh mean ; bash ablate.sh attn ; bash ablate.sh attnset
 #
 # The variant is a parameter, never a file: adding one means adding a row to
@@ -166,7 +167,13 @@ fi
 # RESUME=1 continues an interrupted run instead of archiving it. A 100-epoch
 # arm does not fit one Kaggle session, so this is the normal case, not a
 # recovery path.
+#
+# RESUME_FROM names where the previous session's checkpoint is. Give it a
+# .pth, or a directory to look inside -- a dataset mount point is the usual
+# case. Without it the search is automatic, which is fine when exactly one
+# dataset holds an ablate_<variant>/latest.pth and a coin toss when two do.
 : "${RESUME:=0}"
+: "${RESUME_FROM:=}"
 WORK=$OUT/ablate_$VARIANT
 
 echo "=== 0. checks ==="
@@ -234,9 +241,34 @@ else
   # version it into a dataset, which comes back mounted READ-ONLY under
   # /kaggle/input. mmpose has to write into its work dir, so bring the
   # checkpoint across -- --auto-resume only ever looks at $WORK/latest.pth.
-  if [ "$RESUME" = 1 ] && [ ! -e "$WORK/latest.pth" ] && [ -d "$KIN" ]; then
-    hits=$(find "$KIN" -path "*ablate_$VARIANT/latest.pth" 2>/dev/null | sort)
-    SRC=$([ -z "$hits" ] || printf '%s\n' "$hits" | sed -n 1p)
+  if [ "$RESUME" = 1 ] && [ ! -e "$WORK/latest.pth" ]; then
+    SRC=
+    if [ -n "$RESUME_FROM" ]; then
+      # Named by hand: say exactly what was wrong rather than falling back to
+      # a search, because a silent fallback here retrains from epoch 0 and
+      # looks like a resume that worked.
+      if [ -f "$RESUME_FROM" ]; then
+        SRC=$RESUME_FROM
+      elif [ -d "$RESUME_FROM" ]; then
+        for c in "$RESUME_FROM/ablate_$VARIANT/latest.pth" \
+                 "$RESUME_FROM/$VARIANT/latest.pth" \
+                 "$RESUME_FROM/latest.pth"; do
+          [ -f "$c" ] && { SRC=$c; break; }
+        done
+        if [ -z "$SRC" ]; then
+          hits=$(find "$RESUME_FROM" -name latest.pth 2>/dev/null | sort)
+          SRC=$([ -z "$hits" ] || printf '%s\n' "$hits" | sed -n 1p)
+        fi
+        [ -n "$SRC" ] || { echo "!! RESUME_FROM=$RESUME_FROM holds no latest.pth"; exit 1; }
+      else
+        echo "!! RESUME_FROM=$RESUME_FROM does not exist"; exit 1
+      fi
+    elif [ -d "$KIN" ]; then
+      hits=$(find "$KIN" -path "*ablate_$VARIANT/latest.pth" 2>/dev/null | sort)
+      SRC=$([ -z "$hits" ] || printf '%s\n' "$hits" | sed -n 1p)
+      n=$(printf '%s\n' "$hits" | grep -c . || true)
+      [ "${n:-0}" -le 1 ] || echo "    note: $n candidates under $KIN; set RESUME_FROM to choose"
+    fi
     if [ -n "$SRC" ]; then
       echo "    found $SRC"
       echo "    copying into the writable work dir $WORK"
