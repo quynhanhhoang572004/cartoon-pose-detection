@@ -313,11 +313,23 @@ measure () {   # measure <checkpoint> <outfile>
     --shots 5 --trials 1 --seed 0 $TTA | tee "$2" | tail -12
 }
 
-echo "=== 2. BEFORE: the base model ==="
-measure "$BASE" "$OUT/measure_${TAG}_r0.txt"
+# A round takes most of a Kaggle session, so continuing a finished run is the
+# normal way to reach round 2 -- not a recovery path. Without this the loop
+# always restarts at 1, the existing work dir is archived, and round 1 is
+# retrained from scratch before round 2 can begin.
+FROM_ROUND=${FROM_ROUND:-1}
+if [ "$FROM_ROUND" -gt 1 ]; then
+  PREV=$OUT/work_dirs/selftrain_${TAG}_r$((FROM_ROUND - 1))/latest.pth
+  [ -e "$PREV" ] || { echo "!! FROM_ROUND=$FROM_ROUND needs $PREV, which is not there."; exit 1; }
+  echo "=== 2. BEFORE: skipped, resuming at round $FROM_ROUND from $PREV ==="
+  CKPT=$PREV
+else
+  echo "=== 2. BEFORE: the base model ==="
+  measure "$BASE" "$OUT/measure_${TAG}_r0.txt"
+  CKPT=$BASE
+fi
 
-CKPT=$BASE
-for r in $(seq 1 "$ROUNDS"); do
+for r in $(seq "$FROM_ROUND" "$ROUNDS"); do
   echo "================ $TAG  round $r / $ROUNDS ================"
   WORK=$OUT/work_dirs/selftrain_${TAG}_r$r
   # $TAG, not $NAME: two variants of the same character (balanced vs not,
