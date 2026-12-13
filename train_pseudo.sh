@@ -294,6 +294,23 @@ if n < 100:
   LBL_COCO=$CLEAN
 fi
 
+# The split is the one thing a rerun must NOT recreate. support.json and
+# query.json decide which images train and which measure; regenerate them and
+# the new query set contains images the model has already trained on, so every
+# number after that is wrong while looking entirely normal. A work dir does not
+# survive a Kaggle session, so bring the split back from the dataset holding
+# the previous round before step 2 below can decide to make a new one.
+if [ ! -e "$SUP" ] && [ -d "$KIN" ]; then
+  hits=$(find "$KIN" -path "*adapt_$NAME/support.json" 2>/dev/null | sort)
+  SRC=${ADAPT_FROM:-$([ -z "$hits" ] || printf '%s\n' "$hits" | sed -n 1p)}
+  if [ -n "$SRC" ] && [ -e "$SRC" ]; then
+    echo "=== 0d. restoring the split from $(dirname "$SRC") ==="
+    mkdir -p "$ADAPT"
+    cp -n "$(dirname "$SRC")"/* "$ADAPT"/ 2>/dev/null || true
+    echo "  $(ls "$ADAPT" | wc -l) files -> $ADAPT"
+  fi
+fi
+
 echo "=== 1. one flat image dir ==="
 mkdir -p "$IMGDIR"
 for d in "$LBL_IMGS" "$CHR_IMGS" "$UNLAB"; do
