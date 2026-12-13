@@ -231,11 +231,54 @@ leave it until the end.
 
 ---
 
-## E6 · Complete the ablation (it is 3/4 done)
+## E6 · The aggregation ablation — ANSWERED, and the answer is no
 
-**Question it answers.** Do `attn` aggregation and the SupCon loss stay in the
-paper? **Largely answered already** — three of the four cells exist, on the
-source-character split:
+**Settled, 2026-12-13.** `ablate.sh` ran all three arms at 100 epochs through
+one `test.py` call per K, same config, same `valid_class_ids=[1,2,3,4,5]`, and
+`TestPoseDataset.make_paired_samples` hard-seeds `random.seed(1)` /
+`np.random.seed(0)` — so the three arms saw **identical episodes**. This is a
+paired comparison, and it is the only aggregation table that should be cited.
+
+PCK@0.05, source split, 100 epochs:
+
+| K | mean | attn | attn_set | attn − mean | attn_set − mean |
+|---|---|---|---|---|---|
+| 1 | **0.6287** | 0.6193 | 0.6178 | −0.0094 | −0.0109 |
+| 3 | **0.7311** | 0.7202 | 0.7300 | −0.0108 | −0.0011 |
+| 5 | **0.7736** | 0.7634 | 0.7653 | −0.0102 | −0.0083 |
+| 10 | **0.8188** | 0.8141 | 0.8084 | −0.0047 | −0.0104 |
+
+`mean` wins **8 of 8** comparisons. mPCK says the same, smaller
+(−0.0016 to −0.0056).
+
+**The claim E6b was built to test is refuted.** It required the
+`attn_set − mean` gap to WIDEN with K. The gap is not merely flat — it is
+negative at every K, and there is no K at which `attn_set` wins. Nothing about
+reading the curve rescues this: the arms share the episodes and therefore the
+AND-mask, so the joint-count shrinkage that makes PCK rise with K cancels
+exactly in the difference column.
+
+**So:** report it as a negative result and keep `mean`, which is PoseAnything's
+original. The paper's contribution is the source-free DA self-training
+(E0/E0b, three replications); the aggregation was a secondary idea and it did
+not survive measurement. An honest negative ablation costs the paper nothing
+and buys it a reviewer's trust.
+
+**Before this goes in the paper:** the gaps are ~0.01, and there is no interval
+on them yet. Bootstrap CIs over the episode set (the arms are paired, so
+bootstrap the per-episode differences, not each arm separately). If the CI on
+`attn_set − mean` straddles zero, the honest sentence is "no measurable
+difference", not "mean is better" — either way `attn_set` does not go in.
+
+### E6-old · the superseded table — DO NOT MERGE WITH THE ABOVE
+
+These three numbers predate `ablate.sh` and were measured on a **different
+evaluation set**: `mean` here is 0.7198 at K=5 against 0.7736 above, a gap far
+too large to be a seed. The likely cause is `valid_class_ids=[1,2,3,4,5,6]`
+(`configs/cartoon/eval_ksweep.py:19`), which puts held-out Mickey — 19
+annotations, hard — into the average and drags every arm down. Kept because it
+is a real measurement, but it answers a different question and its arms were
+not episode-paired:
 
 | run | AUC | EPE | PCK@0.05 | @0.1 | @0.2 | mPCK |
 |---|---|---|---|---|---|---|
@@ -243,10 +286,13 @@ source-character split:
 | attn | 0.9246 | 33.46 | 0.7454 | 0.9104 | 0.9700 | 0.9111 |
 | attn + SupCon | 0.9265 | 30.99 | **0.7658** | 0.9088 | 0.9713 | **0.9165** |
 
-Both components earn their place. `attn` beats `mean` on every metric, and
-SupCon adds again on top. EPE is the cleanest signal: **36.25 → 33.46 → 30.99**,
-a 14.5% reduction, monotone. The single wobble is PCK@0.1, where SupCon is
-0.0016 below `attn` — noise at one seed.
+On THIS eval set `attn` beat `mean` and SupCon added on top, EPE monotone
+36.25 → 33.46 → 30.99. The paired 100-epoch run above reverses the first half of
+that, so the `attn`-beats-`mean` sentence is **withdrawn**. What is still open
+is SupCon, which the paired run did not include: its two cells here differ only
+in SupCon and in nothing else, so the +0.0204 it adds on top of `attn` is the
+one part of this table that survives as suggestive. Re-run it as
+`ARMS="attn attn_supcon"` under `ablate.sh` before citing it.
 
 **What is still missing: one cell.**
 
@@ -280,8 +326,9 @@ Implementation: `keypoint_agg='attn_set'` in `head.py`. `shot_attn` grows from
 `Linear(C,1)` to `Linear(2C,1)`, **+768 params**, still zero-initialised, so
 training starts at the masked mean exactly as `attn` does.
 
-- [ ] **attn_set** — `configs/cartoon/train_merged_attnset.py`
-- [ ] **attn_set + SupCon** — `configs/cartoon/train_merged_attnset_supcon.py`
+- [x] **attn_set** — run at 100 epochs, **negative**, see the table in E6
+- [ ] ~~**attn_set + SupCon**~~ — dropped: the base cell lost at every K, so
+      the combination has nothing to build on
 
 ```bash
 python train.py --config configs/cartoon/train_merged_attnset.py        --work-dir work_dirs/ablate_attnset
@@ -292,9 +339,10 @@ python train.py --config configs/cartoon/train_merged_attnset_supcon.py --work-d
 goes from `[1, 768]` to `[1, 1536]`. Start from the same pretrained backbone the
 other ablation cells started from, not from an `attn` checkpoint.
 
-**If it does not help**, say so and keep `attn` — the unification argument is
-only worth making if the number supports it. A negative cell here is cheap and
-still belongs in the table.
+**It did not help.** Kept as written because the prediction was made BEFORE the
+measurement and the measurement went against it — that is the record worth
+having. Keep `mean`, not `attn`: the same run that killed `attn_set` also put
+`attn` below `mean` at every K.
 
 **Note for the write-up.** These numbers are on the *source* characters —
 a different kind of evidence from the adapter and self-training results, which
