@@ -442,15 +442,55 @@ Frozen split, `--trials 1 --seed 0`:
 
 | Experiment | Goofy | Mickey | Minnie | Notes |
 |---|---|---|---|---|
-| Base PCK@0.05 | 0.435 | 0.416 | | |
-| Base + adapter | 0.520 | 0.492 | | |
-| Self-trained | 0.583 | **0.556** | | 1 round for Mickey, see below |
-| Self-trained + adapter | 0.583 | 0.553 | | the adapter stops paying once self-trained |
-| **Self-training delta** | **+0.148** | **+0.140** | | the paper's headline number |
-| Base PCK@0.2 | | 0.819 | | |
-| Self-trained PCK@0.2 | | 0.899 | | |
-| Joints scored (of 21) | 7 | 16 | | the seed-0 draw, NOT the 10-trial mean |
+| Base PCK@0.05 | 0.435 | 0.416 | 0.352 | |
+| Base + adapter | 0.520 | 0.492 | 0.467 | |
+| Self-trained | 0.583 | **0.556** | **0.599** | 1 round Goofy/Mickey, 2 for Minnie |
+| Self-trained + adapter | 0.583 | 0.553 | 0.674 | the adapter stops paying once self-trained — except Minnie, see below |
+| **Self-training delta** | **+0.148** | **+0.140** | **+0.247** | the paper's headline number |
+| Base PCK@0.2 | | 0.819 | 0.835 | |
+| Self-trained PCK@0.2 | | 0.899 | 0.982 | |
+| Base EPE (px) | | 101.2 | 103.9 | |
+| Self-trained EPE (px) | | 71.8 | 44.7 | |
+| Joints scored (of 21) | 7 | 16 | 13 | the seed-0 draw, NOT the 10-trial mean |
 | Unlabelled pool size | 614 | 91 | 91 | |
+
+### Done, 2026-12-13 — Minnie, and the third replication
+
+n=3. Self-training now holds on every held-out character tried, and Minnie's
+gain is the **largest** of the three despite the smallest pool (43 labelled
+images, 5 support / 38 query, 13 of 21 joints surviving the AND-mask).
+
+| round | PCK@0.05 | +TTA | PCK@0.2 | EPE | LOO support loss |
+|---|---|---|---|---|---|
+| r0 (base) | 0.352 | 0.467 | 0.835 | 103.9 | 0.5579 |
+| r1 | 0.546 | 0.610 | 0.980 | 54.0 | 0.2220 |
+| r2 | **0.599** | 0.674 | 0.982 | 44.7 | **0.1855** |
+
+Every metric agrees, and one of them — the leave-one-out support loss — uses no
+query label at all, so it is not the same number seen from three angles. EPE
+more than halves; LOO loss falls by two thirds.
+
+**Round 2 paid, and the signature says why.** Watch TTA across thresholds:
+
+| | TTA at @0.05 | TTA at @0.2 |
+|---|---|---|
+| r0 | +0.115 | +0.121 |
+| r1 | +0.064 | +0.000 |
+| r2 | +0.075 | **−0.007** |
+
+At the coarse threshold TTA stops paying after round 1 and goes slightly
+negative by round 2 — the Goofy and Mickey signature, where self-training
+supersedes test-time adaptation. At the tight threshold it still pays. So
+self-training has settled the coarse localisation and left the fine precision
+to TTA. That asymmetry is the argument for a round 3, and the stop rule for it:
+if r3's PCK@0.05 falls below r2's, that is confirmation bias and r2 is the
+result.
+
+**The caveat that keeps this honest.** One support draw, 13 scored joints,
+n=454. Mickey's ten-draw spread was 0.076–0.414 from the draw alone, so a
+single draw is not an error bar. The frozen split is the only *valid* protocol
+once a character is self-trained, which is exactly why this table needs
+bootstrap intervals rather than more draws.
 
 ### Done, 2026-12-07 — Mickey round 1 replicates the effect
 

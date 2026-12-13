@@ -480,3 +480,40 @@ Hệ quả thứ hai, quan trọng hơn: **đừng crop ảnh dùng để label 
 hoá bằng `max(bbox_w, bbox_h)`; nếu crop rồi coi cả ảnh là bbox thì mẫu số trở
 thành sai số của detector, và số đo không còn so được với Goofy/Mickey cũ vốn
 dùng box vẽ tay.
+
+## 2026-12-13 · Minnie: nhân vật thứ ba, và mức tăng lớn nhất
+
+Self-training chạy 2 vòng trên Minnie (category 8, 43 ảnh có nhãn, 5 support /
+38 query, 13/21 khớp sống sót qua AND-mask).
+
+| vòng | PCK@0.05 | +TTA | PCK@0.2 | EPE | LOO support loss |
+|---|---|---|---|---|---|
+| r0 (base) | 0.352 | 0.467 | 0.835 | 103.9 | 0.5579 |
+| r1 | 0.546 | 0.610 | 0.980 | 54.0 | 0.2220 |
+| r2 | **0.599** | 0.674 | 0.982 | 44.7 | **0.1855** |
+
+Đóng góp chính giờ lặp lại được trên **3 nhân vật**: Goofy +0.148, Mickey +0.140,
+Minnie **+0.247**. Minnie tăng nhiều nhất dù pool nhỏ nhất — củng cố E0b (kích
+thước pool không phải nút thắt).
+
+LOO support loss giảm 2/3 mà **không dùng một nhãn query nào**, nên đây là xác
+nhận độc lập chứ không phải cùng một con số nhìn từ ba góc.
+
+**Vòng 2 có ích, và chữ ký TTA giải thích vì sao.** Ở ngưỡng thô (@0.2) TTA hết
+tác dụng sau r1 rồi âm nhẹ ở r2 — đúng chữ ký của Goofy và Mickey, nơi
+self-training thay thế test-time adaptation. Ở ngưỡng chặt (@0.05) nó vẫn cộng
++0.075. Tức là self-training đã xử lý xong định vị thô, phần tinh còn lại cho
+TTA. Đó là lý do chạy vòng 3, và cũng là quy tắc dừng: nếu r3 có PCK@0.05 thấp
+hơn r2 thì đó là confirmation bias, lấy r2.
+
+### Hai cái bẫy đã sập trong lúc chạy
+
+1. **`CHR_IMGS` dò bằng tên file cứng `mickey_mouse_00078.jpg`** — chạy Minnie mà
+   thư mục ảnh do một file của Mickey quyết định. Giờ đọc từ chính
+   `coco_<name>.json`.
+
+2. **Khối khôi phục split đặt sau bước tạo split.** Session Kaggle mới không có
+   `/kaggle/working/out/adapt_minnie`, nên bước 0b tự chia split mới — support
+   mới, query mới, và query mới chứa ảnh model đã train ở vòng 1. Log in ra
+   "5 support / rest query" y hệt lần chạy đầu, không có gì báo động. Đã chuyển
+   khối khôi phục lên trước 0b, thêm `ADAPT_FROM` và `PREV_CKPT` để chỉ thẳng.
