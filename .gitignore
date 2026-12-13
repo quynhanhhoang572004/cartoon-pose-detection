@@ -37,3 +37,6 @@ up/
 
 # Kaggle upload archives, rebuilt from up/
 *.zip
+
+# Baseline checkpoints downloaded from the authors (hundreds of MB each)
+baseline/*/pretrained/
