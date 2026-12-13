@@ -320,7 +320,24 @@ measure () {   # measure <checkpoint> <outfile>
 FROM_ROUND=${FROM_ROUND:-1}
 if [ "$FROM_ROUND" -gt 1 ]; then
   PREV=$OUT/work_dirs/selftrain_${TAG}_r$((FROM_ROUND - 1))/latest.pth
-  [ -e "$PREV" ] || { echo "!! FROM_ROUND=$FROM_ROUND needs $PREV, which is not there."; exit 1; }
+  # A work dir does not survive a Kaggle session, so round 1's checkpoint comes
+  # back as a dataset -- mounted READ-ONLY, where mmpose cannot write. Copy it
+  # into the writable work dir. PREV_CKPT names it; otherwise it is searched
+  # for by PATH, never by bare filename, since every run writes a latest.pth.
+  if [ ! -e "$PREV" ]; then
+    SRC=${PREV_CKPT:-}
+    if [ -z "$SRC" ] && [ -d "$KIN" ]; then
+      hits=$(find "$KIN" -path "*selftrain_${TAG}_r$((FROM_ROUND - 1))/latest.pth" 2>/dev/null | sort)
+      SRC=$([ -z "$hits" ] || printf '%s\n' "$hits" | sed -n 1p)
+    fi
+    if [ -n "$SRC" ] && [ -e "$SRC" ]; then
+      echo "    bringing round $((FROM_ROUND - 1)) across from $SRC"
+      mkdir -p "$(dirname "$PREV")"
+      cp "$SRC" "$PREV"
+    fi
+  fi
+  [ -e "$PREV" ] || { echo "!! FROM_ROUND=$FROM_ROUND needs $PREV, which is not there."
+                      echo "   Set PREV_CKPT=/kaggle/input/<dataset>/.../latest.pth"; exit 1; }
   echo "=== 2. BEFORE: skipped, resuming at round $FROM_ROUND from $PREV ==="
   CKPT=$PREV
 else
