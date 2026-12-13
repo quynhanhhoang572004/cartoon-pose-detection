@@ -291,8 +291,28 @@ On THIS eval set `attn` beat `mean` and SupCon added on top, EPE monotone
 that, so the `attn`-beats-`mean` sentence is **withdrawn**. What is still open
 is SupCon, which the paired run did not include: its two cells here differ only
 in SupCon and in nothing else, so the +0.0204 it adds on top of `attn` is the
-one part of this table that survives as suggestive. Re-run it as
-`ARMS="attn attn_supcon"` under `ablate.sh` before citing it.
+one part of this table that survives as suggestive.
+
+**Verifying it costs ONE arm, not two.** `attn` is already measured at 100
+epochs in the paired table above, and `ablate.sh supcon` is `attn` + SupCon
+(`train_merged_supcon.py` inherits `train_merged.py`). So:
+
+```bash
+bash ablate.sh supcon 100     # then: supcon column minus the attn column
+```
+
+gives the SupCon effect episode-paired, same mask, same K. This is the only
+aggregation-family cell still worth GPU time.
+
+**And do not switch the self-training runs to `mean`.** `selftrain.py` inherits
+`train_merged_supcon.py` -> `train_merged.py`, so Goofy / Mickey / Minnie were
+all measured on **attn + SupCon**. Re-running them to adopt `mean` would move
+the base by ~0.010 while the effect being claimed is +0.148 / +0.140 / +0.247 --
+14x to 25x larger. Keep the configuration the experiments ran under, report the
+ablation honestly, and claim aggregation as nothing. A cheap robustness note, if
+one is wanted, is Minnie alone re-run with `mean` (43 labelled / 91 unlabelled,
+the smallest pool): if the delta survives, the gain is demonstrably not an
+artifact of the aggregation choice.
 
 **What is still missing: one cell.**
 
