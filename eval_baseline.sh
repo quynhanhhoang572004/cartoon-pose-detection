@@ -170,6 +170,13 @@ case $METHOD in
     }
     ensure_py_dep fvcore 'import fvcore.nn.weight_init'
     ensure_py_dep einops 'import einops'
+    # Not an EdgeCape import: their config registers a TensorboardLoggerHook,
+    # and mmcv raises from before_run if the package is absent -- after the
+    # checkpoint has loaded and the runner has started, which makes it look
+    # like a training failure. Installed rather than configured away, so the
+    # authors' config runs exactly as published. Its deps (protobuf, grpcio,
+    # werkzeug...) are nothing else in this venv depends on.
+    ensure_py_dep tensorboard 'import tensorboard'
 
     # The last two are NOT pip-installed, each for its own reason, and each has
     # a stand-in under baseline/shims used ONLY when the real import fails.
