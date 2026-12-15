@@ -153,12 +153,28 @@ case $METHOD in
     # optional -- without them `from EdgeCape import *` dies before any config is
     # read. (munkres is imported only by post_processing/group.py, which nothing
     # reaches, so it is left out.)
-    for m in fvcore einops transformers; do
-        "$PY" -c "import $m" 2>/dev/null || {
-            echo "=== installing missing EdgeCape dependency: $m ==="
-            "$PY" -m pip install -q "$m" || { echo "pip install $m failed" >&2; exit 1; }
-        }
-    done
+    #
+    # Probe with the import EdgeCape actually performs, not `import <pkg>`.
+    # transformers is the reason: the package imports fine while the ONE symbol
+    # dino.py wants does not, so a bare `import transformers` would report
+    # success and leave the broken version in place on every later run.
+    ensure_py_dep () {   # ensure_py_dep <pip spec> <python probe>
+        "$PY" -c "$2" 2>/dev/null && return 0
+        echo "=== installing EdgeCape dependency: $1 ==="
+        "$PY" -m pip install -q "$1" || { echo "pip install $1 failed" >&2; exit 1; }
+        "$PY" -c "$2" || { echo "installed $1 but the import still fails" >&2; exit 1; }
+    }
+    ensure_py_dep fvcore 'import fvcore.nn.weight_init'
+    ensure_py_dep einops 'import einops'
+    # Pinned, and the pin is the whole point. transformers >= 4.47 refuses to
+    # load its torch models under torch 2.0.1 ("PyTorch >= 2.6 is required"),
+    # which takes modeling_vit_mae down with it. dino.py wants exactly one
+    # symbol from that module -- get_2d_sincos_pos_embed_from_grid, the MAE
+    # sin-cos helper -- and the DINO class it feeds is never instantiated here,
+    # because the config loads DINOv2 through torch.hub (EdgeCape.py:36).
+    # 4.36.2 predates the torch floor and still has the symbol.
+    ensure_py_dep 'transformers==4.36.2' \
+        'from transformers.models.vit_mae.modeling_vit_mae import get_2d_sincos_pos_embed_from_grid'
     # fairseq is the sixth, and it does not install on Python 3.11. It is needed
     # because the released checkpoint's config sets use_bias_attn_module=True.
     # bias_attn.py uses exactly three symbols from it, so baseline/shims carries
