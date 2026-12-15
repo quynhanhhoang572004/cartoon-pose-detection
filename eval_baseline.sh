@@ -89,7 +89,16 @@ if [ -d "$KIN" ]; then
     : "${PY:=/kaggle/temp/env/bin/python}"
     : "${OUT:=/kaggle/working/out}"
     # by FILENAME, never by dataset slug -- a slug changes on re-version.
-    : "${MERGED:=$(dirname "$(find "$KIN" -name coco_train.json 2>/dev/null | sort | head -1)")}"
+    # Refuse to guess, the same way the character json is resolved below: a
+    # second attached dataset carrying a coco_train.json would otherwise be
+    # picked by first-hit-wins and silently become the training set.
+    if [ -z "${MERGED:-}" ]; then
+        mhits=$(find "$KIN" -name coco_train.json 2>/dev/null)
+        mn=$(printf '%s\n' "$mhits" | grep -c . || true)
+        [ "$mn" = 1 ] || { echo "coco_train.json found $mn times under $KIN; set MERGED=" >&2
+                           printf '  %s\n' $mhits >&2; exit 1; }
+        MERGED=$(dirname "$mhits")
+    fi
     : "${GPUS:=$(nvidia-smi -L 2>/dev/null | wc -l)}"
     [ "${GPUS:-0}" -ge 1 ] 2>/dev/null || GPUS=1
     if [ "$NAME" = source ]; then
