@@ -77,6 +77,10 @@ fi
 # that skipped it would be measuring the fine-tune, not the architecture.
 EPOCHS=${EPOCHS:-0}
 SPG=${SPG:-2}                        # samples_per_gpu; ours trains at 2
+# EdgeCape's config asks for 8 dataloader workers per GPU. On a 4-vCPU Kaggle
+# box with two ranks that is 16 workers fighting over 4 cores. Speed only --
+# it cannot change a result.
+WORKERS=${WORKERS:-2}
 LR=${LR:-1e-5}
 LR_STEP=${LR_STEP:-"[70,90]"}        # train_merged.py:38, no spaces for DictAction
 SRC_CATS=${SRC_CATS:-"[1,2,3,4,5]"}  # source characters; the target is held out
@@ -235,6 +239,7 @@ if [ "$EPOCHS" != 0 ]; then
              data.val.valid_class_ids="$SRC_CATS"
              data.val.num_shots="$SHOTS"
              data.samples_per_gpu="$SPG"
+             data.workers_per_gpu="$WORKERS"
              total_epochs="$EPOCHS"
              optimizer.lr="$LR"
              lr_config.step="$LR_STEP")
@@ -243,7 +248,11 @@ if [ "$EPOCHS" != 0 ]; then
     T0=$(date +%s)
     if [ "$GPUS" -gt 1 ]; then
         FT_OPTS+=(find_unused_parameters=True)
-        (cd "$REPO" && CUDA_VISIBLE_DEVICES=$GPU "$PY" -m torch.distributed.run \
+        # NO CUDA_VISIBLE_DEVICES here. Pinning it to a single id while launching
+        # $GPUS ranks gives every rank the same device, and NCCL dies with
+        # "Duplicate GPU detected : rank 0 and rank 1 both on CUDA device N".
+        # torchrun assigns devices by local rank; let it.
+        (cd "$REPO" && "$PY" -m torch.distributed.run \
             --nproc_per_node="$GPUS" --master_port="$PORT" \
             train.py --config "$CONFIG" --work-dir "$WORK" --load-from "$CKPT" \
             --launcher pytorch --cfg-options "${FT_OPTS[@]}")
