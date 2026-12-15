@@ -147,6 +147,30 @@ case $METHOD in
         (cd "$REPO" && "$PY" setup.py develop) || {
             echo "setup.py develop failed in $REPO" >&2; exit 1; }
     fi
+    # EdgeCape's requirements.txt lists six packages; the code imports five more.
+    # detectors/EdgeCape.py:14 pulls in backbones/dino.py (einops, transformers)
+    # and backbones/adapter.py (fvcore) at package-import time, so these are not
+    # optional -- without them `from EdgeCape import *` dies before any config is
+    # read. (munkres is imported only by post_processing/group.py, which nothing
+    # reaches, so it is left out.)
+    for m in fvcore einops transformers; do
+        "$PY" -c "import $m" 2>/dev/null || {
+            echo "=== installing missing EdgeCape dependency: $m ==="
+            "$PY" -m pip install -q "$m" || { echo "pip install $m failed" >&2; exit 1; }
+        }
+    done
+    # fairseq is the sixth, and it does not install on Python 3.11. It is needed
+    # because the released checkpoint's config sets use_bias_attn_module=True.
+    # bias_attn.py uses exactly three symbols from it, so baseline/shims carries
+    # a stand-in -- used ONLY when the real fairseq is missing, and EdgeCape's
+    # own source is never touched. See baseline/shims/fairseq/__init__.py.
+    if ! "$PY" -c "import fairseq" 2>/dev/null; then
+        echo "=== fairseq not installed; using baseline/shims (see its docstring) ==="
+        export PYTHONPATH="$HERE/baseline/shims${PYTHONPATH:+:$PYTHONPATH}"
+        "$PY" -c "from fairseq.modules.quant_noise import quant_noise" || {
+            echo "the fairseq shim is not importable from $HERE/baseline/shims" >&2
+            exit 1; }
+    fi
     : "${CONFIG:=$REPO/configs/test/${SHOTS}shot_split1.py}"
     ;;
   ours)
