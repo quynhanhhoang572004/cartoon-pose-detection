@@ -16,6 +16,21 @@
 # repos, and the metric is computed by the same _report_metric. Nothing has to
 # be ported for the numbers to line up.
 #
+# TWO TARGETS, AND THE FIRST ONE IS THE PAPER'S BASELINE TABLE.
+#
+#   eval_baseline.sh edgecape source       <- the architecture comparison
+#   eval_baseline.sh edgecape minnie 8     <- one held-out character
+#
+# `source` evaluates on the MERGED VAL SPLIT over the source characters, with
+# exactly the numbers ablate.sh uses (train_merged.py:133: num_queries=5,
+# num_episodes=5; valid_class_ids=[1,2,3,4,5]; K swept 1/3/5/10). That is the
+# row that sits next to our mean / attn / attn_set columns, because every arm
+# then shares the json, the episodes and the AND-mask. Use this one for the
+# baseline table.
+#
+# The character target answers a different question -- how a model that never
+# saw this character does on it -- and it is NOT the architecture comparison.
+#
 # WHAT THIS NUMBER IS, AND IS NOT.
 # It draws supports from the character's whole json, so it is a fair "neither
 # model has seen this character" comparison -- base vs baseline. It is NOT the
@@ -26,18 +41,34 @@
 # Env overrides: CKPT, COCO, IMGS, SHOTS, EPISODES, QUERIES, OUT, GPU, PY, CONFIG.
 set -u
 
-METHOD=${1:?usage: eval_baseline.sh <edgecape|ours> <name> <category_id> [extra flags]}
-NAME=${2:?usage: eval_baseline.sh <edgecape|ours> <name> <category_id>}
-CAT=${3:?usage: eval_baseline.sh <edgecape|ours> <name> <category_id>}
-shift 3
+METHOD=${1:?usage: eval_baseline.sh <edgecape|ours> <source|name> [category_id]}
+NAME=${2:?usage: eval_baseline.sh <edgecape|ours> <source|name> [category_id]}
+if [ "$NAME" = source ]; then
+    CAT=${3:-}            # ignored; SRC_CATS decides
+    shift 2; [ $# -gt 0 ] && [ "${1:-}" = "$CAT" ] && shift
+else
+    CAT=${3:?a character target needs its category id: eval_baseline.sh $METHOD $NAME <category_id>}
+    shift 3
+fi
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 KIN=${KIN:-/kaggle/input}
 
 SHOTS=${SHOTS:-5}
-EPISODES=${EPISODES:-50}
-QUERIES=${QUERIES:-5}
 GPU=${GPU:-0}
+# Defaults differ by TARGET so that the `source` row lands column-for-column on
+# ablate.sh's table: train_merged.py:133 sets num_queries=5, num_episodes=5, and
+# ablate.sh sweeps num_shots over KSWEEP. Same json + same three numbers =>
+# byte-identical episodes in both repos, because make_paired_samples hard-seeds.
+if [ "$NAME" = source ]; then
+    EPISODES=${EPISODES:-5}
+    QUERIES=${QUERIES:-5}
+    KSWEEP=${KSWEEP:-"1 3 5 10"}
+else
+    EPISODES=${EPISODES:-50}
+    QUERIES=${QUERIES:-5}
+    KSWEEP=${KSWEEP:-$SHOTS}
+fi
 
 # EPOCHS=0 measures the checkpoint as given -- the pipeline smoke test, and the
 # "off-the-shelf MP-100 transfer" row. EPOCHS=100 fine-tunes on the merged
@@ -61,7 +92,10 @@ if [ -d "$KIN" ]; then
     : "${MERGED:=$(dirname "$(find "$KIN" -name coco_train.json 2>/dev/null | sort | head -1)")}"
     : "${GPUS:=$(nvidia-smi -L 2>/dev/null | wc -l)}"
     [ "${GPUS:-0}" -ge 1 ] 2>/dev/null || GPUS=1
-    if [ -z "${COCO:-}" ]; then
+    if [ "$NAME" = source ]; then
+        : "${COCO:=$MERGED/coco_val.json}"
+        : "${IMGS:=$MERGED/images/val}"
+    elif [ -z "${COCO:-}" ]; then
         hits=$(find "$KIN" -name "coco_${NAME}.json" 2>/dev/null)
         n=$(printf '%s\n' "$hits" | grep -c . || true)
         [ "$n" = 1 ] || { echo "coco_${NAME}.json found $n times under $KIN; set COCO=" >&2
@@ -71,8 +105,13 @@ if [ -d "$KIN" ]; then
 else
     : "${PY:=python}"
     : "${OUT:=$HERE/data/baseline_${NAME}}"
-    : "${COCO:=$HERE/data/coco_${NAME}.json}"
     : "${MERGED:=$HERE/data/merged}"
+    if [ "$NAME" = source ]; then
+        : "${COCO:=$MERGED/coco_val.json}"
+        : "${IMGS:=$MERGED/images/val}"
+    else
+        : "${COCO:=$HERE/data/coco_${NAME}.json}"
+    fi
 fi
 : "${GPUS:=1}"
 IMGS=${IMGS:?set IMGS to the folder holding this character images}
@@ -180,32 +219,37 @@ if [ "$EPOCHS" != 0 ]; then
     echo
 fi
 
-LOG=$OUT/baseline_${METHOD}_${NAME}_${SHOTS}shot.txt
+LOG=$OUT/baseline_${METHOD}_${NAME}.txt
+if [ "$NAME" = source ]; then CATS=$SRC_CATS; else CATS="[$CAT]"; fi
 
-echo "=== 2. measure $METHOD on $NAME (category $CAT) ==="
+echo "=== 2. measure $METHOD on $NAME $CATS ==="
 echo "    repo       $REPO"
 echo "    config     $CONFIG"
 echo "    checkpoint $CKPT"
 echo "    coco       $COCO"
 echo "    images     $IMGS"
-echo "    $SHOTS shots, $EPISODES episodes x $QUERIES queries"
+echo "    K = $KSWEEP, $EPISODES episodes x $QUERIES queries"
 echo
+: > "$LOG"
 
 # mmcv's DictAction splits argv on whitespace: no spaces inside the list.
-cd "$REPO" || exit 1
-CUDA_VISIBLE_DEVICES=$GPU MPLBACKEND=Agg "$PY" test.py "$CONFIG" "$CKPT" \
-    --cfg-options \
-        data.test.ann_file="$COCO" \
-        data.test.img_prefix="${IMGS%/}/" \
-        data.test.valid_class_ids="[$CAT]" \
-        data.test.num_shots="$SHOTS" \
-        data.test.num_episodes="$EPISODES" \
-        data.test.num_queries="$QUERIES" \
-    "$@" 2>&1 | tee "$LOG"
+for k in $KSWEEP; do
+    echo "--- K=$k ---" | tee -a "$LOG"
+    (cd "$REPO" && CUDA_VISIBLE_DEVICES=$GPU MPLBACKEND=Agg "$PY" test.py "$CONFIG" "$CKPT" \
+        --cfg-options \
+            data.test.ann_file="$COCO" \
+            data.test.img_prefix="${IMGS%/}/" \
+            data.test.valid_class_ids="$CATS" \
+            data.test.num_shots="$k" \
+            data.test.num_episodes="$EPISODES" \
+            data.test.num_queries="$QUERIES" \
+        "$@" 2>&1) | grep -E "PCK|AUC|EPE|n_sup" | tee -a "$LOG" || true
+done
 
 echo
 echo "log -> $LOG"
 echo
-echo "Both methods score only joints visible in the query AND in all $SHOTS"
-echo "shots, so the columns are comparable. Do NOT put a self-trained"
-echo "checkpoint in this table -- its training images are in these episodes."
+echo "The evaluator scores only joints visible in the query AND in every support"
+echo "shot, and that intersection SHRINKS as K grows -- so never read one K"
+echo "against another. Compare methods at EQUAL K: same json, same episodes,"
+echo "same mask, so the difference is the method and nothing else."
