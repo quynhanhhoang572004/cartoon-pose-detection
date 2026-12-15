@@ -39,11 +39,28 @@ EPISODES=${EPISODES:-50}
 QUERIES=${QUERIES:-5}
 GPU=${GPU:-0}
 
+# EPOCHS=0 measures the checkpoint as given -- the pipeline smoke test, and the
+# "off-the-shelf MP-100 transfer" row. EPOCHS=100 fine-tunes on the merged
+# cartoon training split FIRST, which is the row that goes in the paper: our
+# base is cartoon_test_ckpt.pth + 100 epochs on exactly that json, so a baseline
+# that skipped it would be measuring the fine-tune, not the architecture.
+EPOCHS=${EPOCHS:-0}
+SPG=${SPG:-2}                        # samples_per_gpu; ours trains at 2
+LR=${LR:-1e-5}
+LR_STEP=${LR_STEP:-"[70,90]"}        # train_merged.py:38, no spaces for DictAction
+SRC_CATS=${SRC_CATS:-"[1,2,3,4,5]"}  # source characters; the target is held out
+PORT=${PORT:-29503}
+# GPUS is deliberately NOT defaulted here: the Kaggle block below counts the
+# GPUs the notebook was given, and a default set this early would win over it.
+
 # ---- where things are. Kaggle moves the files and nothing else. ----
 if [ -d "$KIN" ]; then
     : "${PY:=/kaggle/temp/env/bin/python}"
     : "${OUT:=/kaggle/working/out}"
     # by FILENAME, never by dataset slug -- a slug changes on re-version.
+    : "${MERGED:=$(dirname "$(find "$KIN" -name coco_train.json 2>/dev/null | sort | head -1)")}"
+    : "${GPUS:=$(nvidia-smi -L 2>/dev/null | wc -l)}"
+    [ "${GPUS:-0}" -ge 1 ] 2>/dev/null || GPUS=1
     if [ -z "${COCO:-}" ]; then
         hits=$(find "$KIN" -name "coco_${NAME}.json" 2>/dev/null)
         n=$(printf '%s\n' "$hits" | grep -c . || true)
@@ -55,7 +72,9 @@ else
     : "${PY:=python}"
     : "${OUT:=$HERE/data/baseline_${NAME}}"
     : "${COCO:=$HERE/data/coco_${NAME}.json}"
+    : "${MERGED:=$HERE/data/merged}"
 fi
+: "${GPUS:=1}"
 IMGS=${IMGS:?set IMGS to the folder holding this character images}
 CKPT=${CKPT:?set CKPT to the checkpoint to evaluate}
 
@@ -97,9 +116,73 @@ done
 [ -d "$REPO" ] || { echo "missing repo: $REPO" >&2; exit 1; }
 
 mkdir -p "$OUT"
+
+# ---- optional step 1: fine-tune on the merged cartoon training split --------
+if [ "$EPOCHS" != 0 ]; then
+    for f in "$MERGED/coco_train.json" "$MERGED/coco_val.json"; do
+        [ -e "$f" ] || { echo "missing merged data: $f  (set MERGED=)" >&2; exit 1; }
+    done
+    WORK=${WORK:-$OUT/ft_${METHOD}_merged}
+    echo "=== 1. fine-tune $METHOD on $MERGED, $EPOCHS epochs ==="
+    echo "    work dir   $WORK"
+    echo "    from       $CKPT"
+    echo
+
+    # The released checkpoint is the LAST of EdgeCape's three training stages,
+    # so configs/test/*.py is the config whose architecture matches it --
+    # configs/train/*.py is the stage-1 config and lacks learn_skeleton /
+    # masked_supervision. That is why CONFIG defaults to the test one.
+    #
+    # model_freeze='skeleton' in that config freezes skeleton_head, input_proj
+    # and query_proj (head.py:133). It belongs to their final stage, not to a
+    # domain fine-tune: leaving it on would hobble the baseline, and a hobbled
+    # baseline is worth nothing in a paper. Anything that is not the string
+    # 'skeleton' or 'prediction' disables it.
+    FT_OPTS=(data.train.ann_file="$MERGED/coco_train.json"
+             data.train.img_prefix="$MERGED/images/train/"
+             data.train.valid_class_ids="$SRC_CATS"
+             data.train.num_shots="$SHOTS"
+             data.val.ann_file="$MERGED/coco_val.json"
+             data.val.img_prefix="$MERGED/images/val/"
+             data.val.valid_class_ids="$SRC_CATS"
+             data.val.num_shots="$SHOTS"
+             data.samples_per_gpu="$SPG"
+             total_epochs="$EPOCHS"
+             optimizer.lr="$LR"
+             lr_config.step="$LR_STEP")
+    [ "$METHOD" = edgecape ] && FT_OPTS+=(model.keypoint_head.model_freeze=none)
+
+    T0=$(date +%s)
+    if [ "$GPUS" -gt 1 ]; then
+        FT_OPTS+=(find_unused_parameters=True)
+        (cd "$REPO" && CUDA_VISIBLE_DEVICES=$GPU "$PY" -m torch.distributed.run \
+            --nproc_per_node="$GPUS" --master_port="$PORT" \
+            train.py --config "$CONFIG" --work-dir "$WORK" --load-from "$CKPT" \
+            --launcher pytorch --cfg-options "${FT_OPTS[@]}")
+    else
+        (cd "$REPO" && CUDA_VISIBLE_DEVICES=$GPU "$PY" \
+            train.py --config "$CONFIG" --work-dir "$WORK" --load-from "$CKPT" \
+            --cfg-options "${FT_OPTS[@]}")
+    fi
+
+    # Prove training happened before trusting the number that follows: EdgeCape's
+    # train.py has --auto-resume ON by default, so a work dir whose budget is
+    # already spent trains zero iterations and exits 0.
+    [ -e "$WORK/latest.pth" ] || { echo "!! training produced no checkpoint" >&2; exit 1; }
+    if [ "$(stat -c %Y "$WORK/latest.pth" 2>/dev/null || echo 0)" -lt "$T0" ]; then
+        echo "!! $WORK/latest.pth predates this run -- training was a no-op." >&2
+        echo "   (--auto-resume found a finished run; use a fresh WORK=)" >&2
+        exit 1
+    fi
+    CKPT=$WORK/latest.pth
+    echo
+    echo "    fine-tuned -> $CKPT"
+    echo
+fi
+
 LOG=$OUT/baseline_${METHOD}_${NAME}_${SHOTS}shot.txt
 
-echo "=== $METHOD on $NAME (category $CAT) ==="
+echo "=== 2. measure $METHOD on $NAME (category $CAT) ==="
 echo "    repo       $REPO"
 echo "    config     $CONFIG"
 echo "    checkpoint $CKPT"
