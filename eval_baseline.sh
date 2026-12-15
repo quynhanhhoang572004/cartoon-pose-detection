@@ -170,27 +170,32 @@ case $METHOD in
     }
     ensure_py_dep fvcore 'import fvcore.nn.weight_init'
     ensure_py_dep einops 'import einops'
-    # Pinned, and the pin is the whole point. transformers >= 4.47 refuses to
-    # load its torch models under torch 2.0.1 ("PyTorch >= 2.6 is required"),
-    # which takes modeling_vit_mae down with it. dino.py wants exactly one
-    # symbol from that module -- get_2d_sincos_pos_embed_from_grid, the MAE
-    # sin-cos helper -- and the DINO class it feeds is never instantiated here,
-    # because the config loads DINOv2 through torch.hub (EdgeCape.py:36).
-    # 4.36.2 predates the torch floor and still has the symbol.
-    ensure_py_dep 'transformers==4.36.2' \
-        'from transformers.models.vit_mae.modeling_vit_mae import get_2d_sincos_pos_embed_from_grid'
-    # fairseq is the sixth, and it does not install on Python 3.11. It is needed
-    # because the released checkpoint's config sets use_bias_attn_module=True.
-    # bias_attn.py uses exactly three symbols from it, so baseline/shims carries
-    # a stand-in -- used ONLY when the real fairseq is missing, and EdgeCape's
-    # own source is never touched. See baseline/shims/fairseq/__init__.py.
-    if ! "$PY" -c "import fairseq" 2>/dev/null; then
-        echo "=== fairseq not installed; using baseline/shims (see its docstring) ==="
-        export PYTHONPATH="$HERE/baseline/shims${PYTHONPATH:+:$PYTHONPATH}"
-        "$PY" -c "from fairseq.modules.quant_noise import quant_noise" || {
-            echo "the fairseq shim is not importable from $HERE/baseline/shims" >&2
-            exit 1; }
-    fi
+
+    # The last two are NOT pip-installed, each for its own reason, and each has
+    # a stand-in under baseline/shims used ONLY when the real import fails.
+    # Each shim lives in its own directory so activating one never activates
+    # the other. EdgeCape's source is not edited either way: the baseline runs
+    # byte-identical to what the authors published.
+    use_shim () {   # use_shim <dir under baseline/shims> <probe> <why>
+        "$PY" -c "$2" 2>/dev/null && return 0
+        echo "=== $3; using baseline/shims/$1 ==="
+        export PYTHONPATH="$HERE/baseline/shims/$1${PYTHONPATH:+:$PYTHONPATH}"
+        "$PY" -c "$2" || { echo "shim $1 is not importable" >&2; exit 1; }
+    }
+    # fairseq does not install on Python 3.11, and bias_attn.py is on the path
+    # because the checkpoint's config sets use_bias_attn_module=True.
+    use_shim fairseq_shim 'from fairseq.modules.quant_noise import quant_noise' \
+        'fairseq not installed'
+    # transformers is worse than unavailable, it is actively harmful here. A
+    # version new enough for this Python refuses to load torch models under
+    # torch 2.0.1; an old enough one drags huggingface_hub down with it, which
+    # breaks `kernels` -- and `kernels` registers a setuptools entry point, so
+    # EdgeCape's own `setup.py develop` then fails. All for one sin-cos helper
+    # feeding a DINO class the config never instantiates (EdgeCape.py:36 loads
+    # DINOv2 through torch.hub instead).
+    use_shim transformers_shim \
+        'from transformers.models.vit_mae.modeling_vit_mae import get_2d_sincos_pos_embed_from_grid' \
+        'transformers unusable under torch 2.0.1'
     : "${CONFIG:=$REPO/configs/test/${SHOTS}shot_split1.py}"
     ;;
   ours)
