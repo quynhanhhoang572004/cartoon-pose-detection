@@ -61,11 +61,29 @@ CKPT=${CKPT:?set CKPT to the checkpoint to evaluate}
 
 case $METHOD in
   edgecape)
-    REPO=$HERE/baseline/EdgeCape
+    REPO=${REPO:-$HERE/baseline/EdgeCape}
+    # The baseline is a separate clone with its own .git, so it is NOT part of
+    # this repo and does NOT arrive when the notebook clones us. Bootstrap it
+    # here rather than in a notebook cell: a cell is unversioned and a fix there
+    # reaches exactly one caller.
+    if [ ! -d "$REPO/.git" ]; then
+        echo "=== cloning EdgeCape into $REPO ==="
+        mkdir -p "$(dirname "$REPO")"
+        git clone --depth 1 https://github.com/orhir/EdgeCape.git "$REPO" || {
+            echo "clone failed -- is the notebook's Internet switch on?" >&2; exit 1; }
+    fi
+    # mmpose resolves type='EdgeCape' through its registry, which only fills in
+    # once the package is importable. Without this the run dies much later with
+    # an unhelpful KeyError on the model type.
+    if ! (cd "$REPO" && "$PY" -c "import EdgeCape" 2>/dev/null); then
+        echo "=== registering the EdgeCape package (setup.py develop) ==="
+        (cd "$REPO" && "$PY" setup.py develop) || {
+            echo "setup.py develop failed in $REPO" >&2; exit 1; }
+    fi
     : "${CONFIG:=$REPO/configs/test/${SHOTS}shot_split1.py}"
     ;;
   ours)
-    REPO=$HERE/PoseAnything_ours
+    REPO=${REPO:-$HERE/PoseAnything_ours}
     : "${CONFIG:=$REPO/configs/cartoon/eval_ksweep.py}"
     export KSHOT=$SHOTS
     ;;
@@ -76,7 +94,7 @@ for f in "$CONFIG" "$CKPT" "$COCO"; do
     [ -e "$f" ] || { echo "missing: $f" >&2; exit 1; }
 done
 [ -d "$IMGS" ] || { echo "missing image dir: $IMGS" >&2; exit 1; }
-[ -d "$REPO" ] || { echo "missing repo: $REPO -- clone the baseline first" >&2; exit 1; }
+[ -d "$REPO" ] || { echo "missing repo: $REPO" >&2; exit 1; }
 
 mkdir -p "$OUT"
 LOG=$OUT/baseline_${METHOD}_${NAME}_${SHOTS}shot.txt
