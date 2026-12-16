@@ -538,24 +538,43 @@ learned skeleton over frozen foundation-model features, which is the right trade
 on MP-100 and the wrong one when the drawing style changes. That is an argument
 for this paper's direction, not for its architecture.
 
-- [ ] **EdgeCape with the backbone unfrozen**, by monkey-patching the `no_grad`
-      rather than editing their source. Without this row a reviewer can say the
-      baseline was hobbled, and they would have a point. It is the difference
-      between "EdgeCape loses" and "EdgeCape loses for a reason we can name".
+A second trap for whoever reads the config next: its `encoder_config` block
+names `SwinTransformerV2` and is **dead code**. `EdgeCape.__init__` accepts the
+argument and never uses it -- line 33-37 always does
+`torch.hub.load('facebookresearch/dinov2', 'dinov2_vits14')`. So EdgeCape is a
+frozen ViT-S/14, not a Swin, whatever the config says, and the 384 channels
+`in_channels` expects are DINOv2's.
 
-### Unverified: how many epochs actually ran
+- [ ] **EdgeCape with the backbone unfrozen**: `UNFREEZE=1 bash eval_baseline.sh
+      edgecape source` (launcher in `baseline/unfreeze_launch.py`, wired
+      2026-12-16; separate work dir and log so it cannot resume the frozen run).
+      Without this row a reviewer can say the baseline was hobbled, and they
+      would have a point. It is the difference between "EdgeCape loses" and
+      "EdgeCape loses for a reason we can name". Expect a much larger memory
+      footprint than the frozen run's 2.3 GB, since the ViT's activations now
+      have to be kept.
 
-The testing log confirms the measurement used
-`out/ft_edgecape_merged/latest.pth`, so it is the fine-tuned checkpoint and not
-the released MP-100 one. But `latest.pth` carries no epoch in its name, and the
-script's guard only proves training wrote *something* after the run started --
-a crash at epoch 37 would pass it too. `checkpoint_config` has `interval=20`,
-so `ls out/ft_edgecape_merged/` settles it: `epoch_100.pth` present means the
-budget was spent. Until that is checked, treat the table as provisional.
+### Verified: the baseline was not under-trained
 
-- [ ] Confirm `epoch_100.pth` exists; if the run stopped early, say at which
-      epoch, or rerun -- an under-trained baseline is the same error as a frozen
-      one, just harder to see.
+The full training log is in hand. The budget was spent -- 100 epochs, 150 iters
+each, 17:05 to 20:38 -- and the config it echoes back is the one intended:
+`model_freeze='none'`, `optimizer.lr=1e-05`, `step=[70,90]`,
+`valid_class_ids=[1,2,3,4,5]`, `num_shots=5`, `samples_per_gpu=2` over 2 ranks.
+The measurement loaded `out/ft_edgecape_merged/latest.pth`, so it read the
+fine-tuned weights and not the released MP-100 ones.
+
+It trained normally rather than merely running: total loss 0.6945 -> ~0.31, and
+the schedule's two LR drops land where they should (1e-5 -> 1e-6 at epoch 71,
+-> 1e-7 at 91). Its own val PCK@**0.2** rose 0.9316 (ep 25) -> 0.9420 (ep 50) ->
+0.9469 (ep 75). So the baseline converged; it is simply much worse at the tight
+threshold, which is where a style shift shows up.
+
+**Both sides are measured at `latest.pth`, the last epoch** -- `ablate.sh:352`
+and `eval_baseline.sh:286` agree -- not at each one's own best-val checkpoint.
+Worth stating in the paper, because EdgeCape's best val PCK was epoch 75, so
+picking best-val per method would have favoured it, not us.
+
+- [x] Epoch budget confirmed from the training log (2026-12-16).
 
 ---
 

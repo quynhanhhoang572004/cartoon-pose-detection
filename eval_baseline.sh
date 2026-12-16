@@ -83,6 +83,26 @@ SPG=${SPG:-2}                        # samples_per_gpu; ours trains at 2
 WORKERS=${WORKERS:-2}
 LR=${LR:-1e-5}
 LR_STEP=${LR_STEP:-"[70,90]"}        # train_merged.py:38, no spaces for DictAction
+
+# UNFREEZE=1 gives EdgeCape its backbone back for the fine-tune. It is off by
+# default because the default must be the method as published, but the paper
+# needs the row: EdgeCape wraps its DINOv2 calls in torch.no_grad()
+# (EdgeCape.py:187), so a plain fine-tune adapts its head while our Swin-V2
+# adapts end to end. Comparing those two without saying so invites the fair
+# objection that the baseline was hobbled. See baseline/unfreeze_launch.py.
+#
+# Note for anyone reading EdgeCape's config: its `encoder_config` block names
+# SwinTransformerV2 and is DEAD -- EdgeCape.__init__ ignores the argument and
+# always loads dinov2_vits14 from torch.hub (EdgeCape.py:33-37). The backbone
+# this flag unfreezes is DINOv2, not Swin.
+UNFREEZE=${UNFREEZE:-0}
+if [ "$UNFREEZE" = 1 ] && [ "$METHOD" != edgecape ]; then
+    echo "UNFREEZE=1 only applies to edgecape (ours already trains end to end)" >&2
+    exit 1
+fi
+# Separate work dir and log, so an unfrozen run can never be mistaken for, or
+# resumed from, the frozen one -- --auto-resume would happily continue it.
+SUF=''; [ "$UNFREEZE" = 1 ] && SUF=_unfrozen
 SRC_CATS=${SRC_CATS:-"[1,2,3,4,5]"}  # source characters; the target is held out
 PORT=${PORT:-29503}
 # GPUS is deliberately NOT defaulted here: the Kaggle block below counts the
@@ -226,7 +246,7 @@ if [ "$EPOCHS" != 0 ]; then
     for f in "$MERGED/coco_train.json" "$MERGED/coco_val.json"; do
         [ -e "$f" ] || { echo "missing merged data: $f  (set MERGED=)" >&2; exit 1; }
     done
-    WORK=${WORK:-$OUT/ft_${METHOD}_merged}
+    WORK=${WORK:-$OUT/ft_${METHOD}${SUF}_merged}
     echo "=== 1. fine-tune $METHOD on $MERGED, $EPOCHS epochs ==="
     echo "    work dir   $WORK"
     echo "    from       $CKPT"
@@ -257,6 +277,17 @@ if [ "$EPOCHS" != 0 ]; then
              lr_config.step="$LR_STEP")
     [ "$METHOD" = edgecape ] && FT_OPTS+=(model.keypoint_head.model_freeze=none)
 
+    # The patch is applied by a launcher that imports EdgeCape, replaces the one
+    # method, then runs train.py under runpy -- so baseline/EdgeCape stays
+    # byte-identical to the authors' commit and the diff between the two rows is
+    # one function, printed at startup. Empty by default: no import, no patch.
+    ENTRY=(train.py)
+    if [ "$UNFREEZE" = 1 ]; then
+        [ -e "$HERE/baseline/unfreeze_launch.py" ] || {
+            echo "missing: $HERE/baseline/unfreeze_launch.py" >&2; exit 1; }
+        ENTRY=("$HERE/baseline/unfreeze_launch.py" train.py)
+    fi
+
     T0=$(date +%s)
     if [ "$GPUS" -gt 1 ]; then
         FT_OPTS+=(find_unused_parameters=True)
@@ -266,11 +297,11 @@ if [ "$EPOCHS" != 0 ]; then
         # torchrun assigns devices by local rank; let it.
         (cd "$REPO" && "$PY" -m torch.distributed.run \
             --nproc_per_node="$GPUS" --master_port="$PORT" \
-            train.py --config "$CONFIG" --work-dir "$WORK" --load-from "$CKPT" \
+            "${ENTRY[@]}" --config "$CONFIG" --work-dir "$WORK" --load-from "$CKPT" \
             --launcher pytorch --cfg-options "${FT_OPTS[@]}")
     else
         (cd "$REPO" && CUDA_VISIBLE_DEVICES=$GPU "$PY" \
-            train.py --config "$CONFIG" --work-dir "$WORK" --load-from "$CKPT" \
+            "${ENTRY[@]}" --config "$CONFIG" --work-dir "$WORK" --load-from "$CKPT" \
             --cfg-options "${FT_OPTS[@]}")
     fi
 
@@ -289,7 +320,7 @@ if [ "$EPOCHS" != 0 ]; then
     echo
 fi
 
-LOG=$OUT/baseline_${METHOD}_${NAME}.txt
+LOG=$OUT/baseline_${METHOD}${SUF}_${NAME}.txt
 if [ "$NAME" = source ]; then CATS=$SRC_CATS; else CATS="[$CAT]"; fi
 
 echo "=== 2. measure $METHOD on $NAME $CATS ==="
