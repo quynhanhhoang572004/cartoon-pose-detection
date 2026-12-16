@@ -84,25 +84,42 @@ WORKERS=${WORKERS:-2}
 LR=${LR:-1e-5}
 LR_STEP=${LR_STEP:-"[70,90]"}        # train_merged.py:38, no spaces for DictAction
 
-# UNFREEZE=1 gives EdgeCape its backbone back for the fine-tune. It is off by
-# default because the default must be the method as published, but the paper
-# needs the row: EdgeCape wraps its DINOv2 calls in torch.no_grad()
-# (EdgeCape.py:187), so a plain fine-tune adapts its head while our Swin-V2
-# adapts end to end. Comparing those two without saying so invites the fair
-# objection that the baseline was hobbled. See baseline/unfreeze_launch.py.
+# BACKBONE overrides whether the backbone takes a gradient during the
+# fine-tune. Unset is the default and means "each method as published".
+#
+# WHY THE KNOB EXISTS. Our model and EdgeCape differ in two places at once --
+# head architecture AND whether the backbone adapts, because EdgeCape wraps its
+# DINOv2 calls in torch.no_grad() (EdgeCape.py:187) while our Swin-V2 trains
+# (pam.py:183). So the gap between the two published rows cannot be attributed
+# to either difference. A third row where only ONE differs separates them:
+#
+#   BACKBONE=frozen bash eval_baseline.sh ours source
+#     -> vs EdgeCape : head against head, features held equal
+#     -> vs ours      : what adapting the features is worth
+#
+# Prefer that to BACKBONE=trainable on EdgeCape. Both break the confound, but
+# handicapping ourselves needs no defence, keeps the baseline byte-identical to
+# the authors' commit, cannot break a design that assumes fixed features, and
+# costs ~3.5h instead of ~6-7h because no ViT activations are kept.
 #
 # Note for anyone reading EdgeCape's config: its `encoder_config` block names
 # SwinTransformerV2 and is DEAD -- EdgeCape.__init__ ignores the argument and
-# always loads dinov2_vits14 from torch.hub (EdgeCape.py:33-37). The backbone
-# this flag unfreezes is DINOv2, not Swin.
-UNFREEZE=${UNFREEZE:-0}
-if [ "$UNFREEZE" = 1 ] && [ "$METHOD" != edgecape ]; then
-    echo "UNFREEZE=1 only applies to edgecape (ours already trains end to end)" >&2
-    exit 1
-fi
-# Separate work dir and log, so an unfrozen run can never be mistaken for, or
-# resumed from, the frozen one -- --auto-resume would happily continue it.
-SUF=''; [ "$UNFREEZE" = 1 ] && SUF=_unfrozen
+# always loads dinov2_vits14 from torch.hub (EdgeCape.py:33-37).
+BACKBONE=${BACKBONE:-}
+case "$BACKBONE:$METHOD" in
+  '':*) ;;                             # as published
+  frozen:edgecape)
+    echo "BACKBONE=frozen: EdgeCape already freezes its backbone -- drop the flag" >&2
+    exit 1 ;;
+  trainable:ours)
+    echo "BACKBONE=trainable: ours already trains its backbone -- drop the flag" >&2
+    exit 1 ;;
+  frozen:*|trainable:*) ;;
+  *) echo "BACKBONE must be frozen, trainable or unset (got '$BACKBONE')" >&2; exit 1 ;;
+esac
+# Separate work dir and log, so a patched run can never be mistaken for, or
+# resumed from, the unpatched one -- --auto-resume would happily continue it.
+SUF=''; [ -n "$BACKBONE" ] && SUF=_$BACKBONE
 SRC_CATS=${SRC_CATS:-"[1,2,3,4,5]"}  # source characters; the target is held out
 PORT=${PORT:-29503}
 # GPUS is deliberately NOT defaulted here: the Kaggle block below counts the
@@ -277,15 +294,16 @@ if [ "$EPOCHS" != 0 ]; then
              lr_config.step="$LR_STEP")
     [ "$METHOD" = edgecape ] && FT_OPTS+=(model.keypoint_head.model_freeze=none)
 
-    # The patch is applied by a launcher that imports EdgeCape, replaces the one
-    # method, then runs train.py under runpy -- so baseline/EdgeCape stays
-    # byte-identical to the authors' commit and the diff between the two rows is
-    # one function, printed at startup. Empty by default: no import, no patch.
+    # The patch is applied by a launcher that imports the detector, replaces the
+    # one method, then runs train.py under runpy -- so both repos stay
+    # byte-identical to their commits and the diff between two rows is one
+    # function, printed at startup. Empty by default: no import, no patch.
     ENTRY=(train.py)
-    if [ "$UNFREEZE" = 1 ]; then
-        [ -e "$HERE/baseline/unfreeze_launch.py" ] || {
-            echo "missing: $HERE/baseline/unfreeze_launch.py" >&2; exit 1; }
-        ENTRY=("$HERE/baseline/unfreeze_launch.py" train.py)
+    if [ -n "$BACKBONE" ]; then
+        [ -e "$HERE/baseline/backbone_grad.py" ] || {
+            echo "missing: $HERE/baseline/backbone_grad.py" >&2; exit 1; }
+        case $BACKBONE in frozen) MODE=off ;; trainable) MODE=on ;; esac
+        ENTRY=("$HERE/baseline/backbone_grad.py" "$MODE" train.py)
     fi
 
     T0=$(date +%s)

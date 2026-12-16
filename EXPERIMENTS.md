@@ -545,14 +545,47 @@ argument and never uses it -- line 33-37 always does
 frozen ViT-S/14, not a Swin, whatever the config says, and the 384 channels
 `in_channels` expects are DINOv2's.
 
-- [ ] **EdgeCape with the backbone unfrozen**: `UNFREEZE=1 bash eval_baseline.sh
-      edgecape source` (launcher in `baseline/unfreeze_launch.py`, wired
-      2026-12-16; separate work dir and log so it cannot resume the frozen run).
-      Without this row a reviewer can say the baseline was hobbled, and they
-      would have a point. It is the difference between "EdgeCape loses" and
-      "EdgeCape loses for a reason we can name". Expect a much larger memory
-      footprint than the frozen run's 2.3 GB, since the ViT's activations now
-      have to be kept.
+### The row that breaks the confound: freeze OURS
+
+The two rows above differ in **two** places at once -- head architecture, and
+whether the backbone adapts -- so neither difference can be credited with the
+gap. A third row where only one differs separates them, and the cheap, safe
+version of that row handicaps *us*, not them:
+
+```bash
+BACKBONE=frozen bash eval_baseline.sh ours source     # ~3.5h, ~2 GB
+```
+
+| | head | backbone | PCK@0.05 K=5 |
+|---|---|---|---|
+| EdgeCape (as published) | skeleton + learned graph | frozen | 0.5834 |
+| **ours, backbone frozen** | graph transformer | frozen | **to run** |
+| ours (as published) | graph transformer | adapts | 0.7736 |
+
+Read it in pairs. Rows 1-2 hold the features equal, so their difference is
+**the head alone** -- that, and only that, is an architecture claim. Rows 2-3
+hold the head equal, so their difference is **what adapting the features is
+worth**, which is this paper's actual thesis. One run answers both.
+
+Why this and not `BACKBONE=trainable` on EdgeCape (which the same launcher
+supports): both break the confound, but unfreezing theirs invites "that is no
+longer EdgeCape", risks breaking a design built on fixed features, costs ~6-7h
+against Kaggle's session limit because the ViT's activations must be kept, and
+needs a reimplementation of their function. Freezing ours needs no defence,
+leaves `baseline/EdgeCape` byte-identical, and reuses **EdgeCape's own
+mechanism** -- `baseline/backbone_grad.py` wraps our existing
+`extract_features` in the same `torch.no_grad()`, so the forward value is
+provably unchanged and only the gradient disappears.
+
+**Possible surprise, worth naming in advance.** If ours-frozen comes out
+*better* than ours, the end-to-end fine-tune is overfitting ~43 images per
+character, and the headline row is the thing to re-examine -- not a result to
+quietly drop.
+
+- [ ] `BACKBONE=frozen bash eval_baseline.sh ours source` -- the row above.
+- [ ] Optional, lower priority: `BACKBONE=trainable bash eval_baseline.sh
+      edgecape source`, which answers whether their design survives adaptation
+      at all.
 
 ### Verified: the baseline was not under-trained
 
