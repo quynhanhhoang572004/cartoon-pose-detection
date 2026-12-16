@@ -498,6 +498,67 @@ barely moves, the correlation should survive if the effect is real.
 
 ---
 
+## E11 · EdgeCape as a published baseline (2026-12-16)
+
+`eval_baseline.sh edgecape source` fine-tunes EdgeCape (ICLR 2026) on
+`merged/coco_train.json` with our recipe -- 100 epochs, Adam 1e-5, step [70,90],
+`samples_per_gpu=2`, `valid_class_ids=[1,2,3,4,5]`, `num_shots=5` -- then
+measures on `coco_val.json` with `num_episodes=5`, `num_queries=5`, K swept.
+`TestPoseDataset.make_paired_samples` hard-seeds, and EdgeCape's copy of that
+file differs from ours only in whitespace, so **both methods saw identical
+episodes and identical AND-masks**. The difference column is the method.
+
+PCK@0.05, source split:
+
+| K | ours (`mean`) | EdgeCape | gap | EPE ours | EPE EdgeCape |
+|---|---|---|---|---|---|
+| 1 | 0.6287 | 0.3878 | +0.241 | 49.8 | 74.9 |
+| 3 | 0.7311 | 0.5367 | +0.194 | 39.3 | 55.5 |
+| 5 | 0.7736 | 0.5834 | +0.190 | 32.5 | 46.7 |
+| 10 | 0.8188 | 0.6619 | +0.157 | 34.1 | 44.2 |
+
+### The gap is mostly NOT what it looks like
+
+`EdgeCape.py:187`:
+
+```python
+def extract_features(self, img_s, img_q):
+    with torch.no_grad():
+        feature_q = self.encoder_query.get_intermediate_layers(...)
+```
+
+**EdgeCape freezes its DINOv2 backbone by design** -- the encoder is inside
+`torch.no_grad()` and never takes a gradient. So "fine-tuned on cartoons" means
+its head adapted and its *features did not*. Ours fine-tunes Swin-V2 end to end.
+
+Do not write this up as "our architecture beats theirs". The defensible claim is
+the one that actually follows: **under domain shift, whether the features can
+adapt dominates whatever the head does.** EdgeCape spends its design budget on a
+learned skeleton over frozen foundation-model features, which is the right trade
+on MP-100 and the wrong one when the drawing style changes. That is an argument
+for this paper's direction, not for its architecture.
+
+- [ ] **EdgeCape with the backbone unfrozen**, by monkey-patching the `no_grad`
+      rather than editing their source. Without this row a reviewer can say the
+      baseline was hobbled, and they would have a point. It is the difference
+      between "EdgeCape loses" and "EdgeCape loses for a reason we can name".
+
+### Unverified: how many epochs actually ran
+
+The testing log confirms the measurement used
+`out/ft_edgecape_merged/latest.pth`, so it is the fine-tuned checkpoint and not
+the released MP-100 one. But `latest.pth` carries no epoch in its name, and the
+script's guard only proves training wrote *something* after the run started --
+a crash at epoch 37 would pass it too. `checkpoint_config` has `interval=20`,
+so `ls out/ft_edgecape_merged/` settles it: `epoch_100.pth` present means the
+budget was spent. Until that is checked, treat the table as provisional.
+
+- [ ] Confirm `epoch_100.pth` exists; if the run stopped early, say at which
+      epoch, or rerun -- an under-trained baseline is the same error as a frozen
+      one, just harder to see.
+
+---
+
 ## Results table — fill in as they land
 
 **Two protocols, kept apart on purpose.** The frozen-split rows use
