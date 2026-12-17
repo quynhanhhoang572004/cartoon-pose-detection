@@ -309,7 +309,14 @@ if [ "$EPOCHS" != 0 ]; then
     # domain fine-tune: leaving it on would hobble the baseline, and a hobbled
     # baseline is worth nothing in a paper. Anything that is not the string
     # 'skeleton' or 'prediction' disables it.
-    FT_OPTS=(data.train.ann_file="$MERGED/coco_train.json"
+    # load_from goes through --cfg-options, NOT --load-from: EdgeCape's train.py
+    # has that flag (train.py:29) and ours does not -- ours only takes
+    # --resume-from, which is a different thing (it restores optimizer state and
+    # the epoch counter, so it would refuse to start a fresh 100-epoch run).
+    # Both accept --cfg-options, and ablate.sh:308 already starts its runs this
+    # way, so this is one code path instead of a per-method branch.
+    FT_OPTS=(load_from="$CKPT"
+             data.train.ann_file="$MERGED/coco_train.json"
              data.train.img_prefix="$MERGED/images/train/"
              data.train.valid_class_ids="$SRC_CATS"
              data.train.num_shots="$SHOTS"
@@ -345,11 +352,11 @@ if [ "$EPOCHS" != 0 ]; then
         # torchrun assigns devices by local rank; let it.
         (cd "$REPO" && "$PY" -m torch.distributed.run \
             --nproc_per_node="$GPUS" --master_port="$PORT" \
-            "${ENTRY[@]}" --config "$CONFIG" --work-dir "$WORK" --load-from "$CKPT" \
+            "${ENTRY[@]}" --config "$CONFIG" --work-dir "$WORK" \
             --launcher pytorch --cfg-options "${FT_OPTS[@]}")
     else
         (cd "$REPO" && CUDA_VISIBLE_DEVICES=$GPU "$PY" \
-            "${ENTRY[@]}" --config "$CONFIG" --work-dir "$WORK" --load-from "$CKPT" \
+            "${ENTRY[@]}" --config "$CONFIG" --work-dir "$WORK" \
             --cfg-options "${FT_OPTS[@]}")
     fi
 
