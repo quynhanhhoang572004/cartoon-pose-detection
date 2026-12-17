@@ -165,6 +165,36 @@ else
 fi
 : "${GPUS:=1}"
 IMGS=${IMGS:?set IMGS to the folder holding this character images}
+
+# ---- the starting checkpoint ------------------------------------------------
+# Resolved per method, because the two load different weights: ours starts from
+# the MP-100 model both repos share, EdgeCape from its own released split-1
+# checkpoint. Resolved by FILENAME and refusing when a name matches twice --
+# the same rule MERGED uses above. first-hit-wins would silently pick whichever
+# attached dataset `find` happened to walk first, and the run would look fine.
+if [ -z "${CKPT:-}" ]; then
+    case $METHOD in
+        ours)     CKPT_NAME=cartoon_test_ckpt.pth ;;
+        edgecape) CKPT_NAME=${SHOTS}shot_split1.pth ;;
+    esac
+    if [ -d "$KIN" ]; then
+        chits=$(find "$KIN" -name "$CKPT_NAME" 2>/dev/null)
+        cn=$(printf '%s\n' "$chits" | grep -c . || true)
+        [ "$cn" = 1 ] || { echo "$CKPT_NAME found $cn times under $KIN; set CKPT=" >&2
+                           printf '  %s\n' $chits >&2; exit 1; }
+        CKPT=$chits
+    else
+        # On the server the MP-100 checkpoint lives in the UPSTREAM PoseAnything
+        # dir, not in ours -- it was never copied across. Try both layouts.
+        for c in "$HERE/PoseAnything_ours/$CKPT_NAME" \
+                 "$HERE/PoseAnything/$CKPT_NAME" \
+                 "$HERE/baseline/EdgeCape/pretrained/$CKPT_NAME"; do
+            [ -e "$c" ] && { CKPT=$c; break; }
+        done
+        # so the MISSING message below names a path instead of being empty
+        : "${CKPT:=$HERE/PoseAnything_ours/$CKPT_NAME}"
+    fi
+fi
 CKPT=${CKPT:?set CKPT to the checkpoint to evaluate}
 
 case $METHOD in
