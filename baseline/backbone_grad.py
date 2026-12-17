@@ -27,6 +27,7 @@ Patching at runtime keeps both repos byte-identical to their commits, so the
 difference between two rows is one function, announced on stdout when it is
 applied. Neither default run imports this file.
 """
+import os
 import runpy
 import sys
 
@@ -98,6 +99,14 @@ def main():
         raise SystemExit('usage: backbone_grad.py <on|off> <script.py> [args...]')
     mode, script = sys.argv[1], sys.argv[2]
     sys.argv = sys.argv[2:]                 # the script sees its own argv
+
+    # Running `python baseline/backbone_grad.py ...` puts THIS file's directory
+    # on sys.path[0], not the repo we are about to run inside -- so `import
+    # models` (or EdgeCape) fails with ModuleNotFoundError before anything else
+    # happens, unless the package was pip-installed. Replace sys.path[0] with
+    # the target script's directory, which is exactly what `python <script>`
+    # would have put there. Must happen BEFORE the detector import below.
+    sys.path[0] = os.path.dirname(os.path.abspath(script))
 
     name, cls = _load_detector()
     # Refuse rather than silently no-op: a patch that stopped applying would
