@@ -48,8 +48,13 @@ def _load_detector():
             return name, getattr(__import__(mod, fromlist=[name]), name)
         except Exception as exc:                       # noqa: BLE001
             errors.append(f'  {mod}.{name}: {exc}')
+    # Print sys.path with the failure. Every way this goes wrong -- launcher run
+    # from the wrong cwd, stale copy of this file, package never installed -- is
+    # invisible from the message alone and obvious from the path.
     raise SystemExit('backbone_grad: no known detector importable here:\n'
-                     + '\n'.join(errors))
+                     + '\n'.join(errors)
+                     + f'\n  cwd: {os.getcwd()}'
+                     + '\n  sys.path[:4]: ' + repr(sys.path[:4]))
 
 
 def _freeze(cls, name):
@@ -106,7 +111,11 @@ def main():
     # happens, unless the package was pip-installed. Replace sys.path[0] with
     # the target script's directory, which is exactly what `python <script>`
     # would have put there. Must happen BEFORE the detector import below.
-    sys.path[0] = os.path.dirname(os.path.abspath(script))
+    script_dir = os.path.dirname(os.path.abspath(script))
+    sys.path[0] = script_dir
+    if os.getcwd() not in sys.path:         # belt and braces: torchrun has
+        sys.path.insert(1, os.getcwd())     # changed how it execs before
+    print(f'[backbone_grad] import root: {script_dir}', flush=True)
 
     name, cls = _load_detector()
     # Refuse rather than silently no-op: a patch that stopped applying would
