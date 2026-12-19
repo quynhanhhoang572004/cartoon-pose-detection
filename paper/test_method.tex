@@ -1,0 +1,21 @@
+% Compile this alone to check the Method section:  pdflatex test_method.tex
+% It is only a harness -- the section itself lives in method.tex.
+\documentclass[11pt]{article}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage{microtype}
+\usepackage{xcolor}
+% stubs so the file compiles without a .bib
+\renewcommand{\cite}[1]{[#1]}
+% the main paper numbers this as Section 3
+\setcounter{section}{2}
+\begin{document}
+\input{method}
+% forward references the real paper resolves elsewhere
+\input{experiments}
+\end{document}

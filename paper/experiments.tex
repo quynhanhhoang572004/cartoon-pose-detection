@@ -1,0 +1,255 @@
+% =====================================================================
+%  Section 4 -- Experiments
+%
+%  A SKELETON, not finished prose. Every table is built with the right
+%  structure and the measured numbers already filled in; cells written
+%  \tbd are runs that have not happened yet. Delete a row rather than
+%  leave \tbd in a submission.
+%
+%  PREAMBLE -- same as method.tex, plus nothing new:
+%    \usepackage{amsmath,amssymb}
+%    \usepackage{booktabs}
+%
+%  USE -- \input{experiments} after \input{method}.
+%
+%  THE ONE STRUCTURAL RULE. Three kinds of comparison, three tables, never
+%  merged:
+%    Table 2  baselines   -- our method against OTHER methods
+%    Table 4  ablations   -- our method against ITSELF, one part removed
+%    Section 4.5 analysis -- neither; why the mechanism works
+%  An ablation cannot stand in for a baseline. Removing every one of your
+%  own components proves your pieces are useful, not that you beat anyone.
+%
+%  Table 2 follows the convention of the source-free pose literature:
+%  blocks, with columns stating what each method is permitted to use, and
+%  source-dependent methods included but marked. Being close to a method
+%  that needs source data, without needing it, is a result worth printing.
+% =====================================================================
+
+\providecommand{\tbd}{\textcolor{gray}{--}}   % needs \usepackage{xcolor}
+\providecommand{\yes}{\checkmark}
+\providecommand{\no}{$\times$}
+
+\section{Experiments}
+\label{sec:results}
+
+\subsection{Setup}
+\label{sec:setup}
+
+\paragraph{Data.} Eight cartoon characters share the $J=21$ keypoint layout of
+Section~\ref{sec:setting}. Five form the source set $\Cs$ and are present in
+training; three are held out entirely and are used only as adaptation targets.
+Per held-out character we hold \tbd{} labelled frames, of which $K=5$ form the
+support set and the remainder are query frames never seen in any training stage.
+Unlabelled frames are mined automatically from footage of the same character.
+
+\paragraph{Models.} $\Phi_{\mathrm{src}}$ and $M_0$ as defined in
+Section~\ref{sec:setting}. All fine-tuning uses Adam at $10^{-5}$ with steps at
+epochs 70 and 90, batch 2 per GPU over two GPUs.
+
+\paragraph{Metrics.} PCK@0.05 unless stated, normalised by
+$\max(b_w,b_h)$ and computed over the support-visible intersection $\Jset$ of
+Equation~\eqref{eq:pck}; $|\Jset|/J$ is reported beside every support-size
+sweep. AUC and endpoint error accompany PCK because they are not subject to the
+contraction of $\Jset$. Episodes are seeded, so all comparisons are paired.
+
+% ---------------------------------------------------------------------
+\subsection{Comparison with source-free adaptation methods}
+\label{sec:baselines}
+
+\begin{table}[t]
+  \centering
+  \caption{Adaptation to held-out characters, PCK@0.05 on query frames never
+  trained on. Blocks separate what each method is permitted to use. Methods
+  requiring source data are included for context and marked; the oracle row is
+  an upper bound, not a competitor.}
+  \label{tab:baselines}
+  \begin{tabular}{lcccccc}
+    \toprule
+    Method & SF & TL & Goofy & Mickey & Minnie \\
+    \midrule
+    \multicolumn{6}{l}{\emph{Lower bound}}\\
+    \quad Source only ($M_0$)           & --   & --   & 0.435 & 0.416 & 0.352 \\
+    \quad Mean pose                     & --   & --   & \tbd  & \tbd  & \tbd  \\
+    \addlinespace
+    \multicolumn{6}{l}{\emph{Requires source data}}\\
+    \quad Joint source+target fine-tune & \no  & --   & \tbd  & \tbd  & \tbd  \\
+    \addlinespace
+    \multicolumn{6}{l}{\emph{Source-free}}\\
+    \quad Self-training, no filter      & \yes & --   & \tbd  & \tbd  & \tbd  \\
+    \quad Confidence-threshold filter   & \yes & --   & \tbd  & \tbd  & \tbd  \\
+    \quad TENT-style entropy            & \yes & --   & \tbd  & \tbd  & \tbd  \\
+    \quad SHOT-style                    & \yes & --   & \tbd  & \tbd  & \tbd  \\
+    \quad \textbf{Ours}                 & \yes & --   & \textbf{0.583} & \textbf{0.556} & \textbf{0.599} \\
+    \addlinespace
+    \multicolumn{6}{l}{\emph{Upper bound}}\\
+    \quad Supervised on target          & --   & \yes & \tbd  & \tbd  & \tbd  \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% WRITE HERE, once the rows are filled:
+%  - the gain over source-only: +0.148 / +0.140 / +0.247
+%  - what fraction of the gap to the oracle that recovers  <- the sentence
+%    readers of DA papers look for first
+%  - the no-filter row is the one to discuss honestly, whichever way it goes
+
+Table~\ref{tab:baselines} reports the comparison. \tbd{} % write the reading here
+
+\subsection{Comparison with a published CAPE model}
+\label{sec:cape-baseline}
+
+The comparison below is separate from Table~\ref{tab:baselines} because
+EdgeCape performs no adaptation; it establishes what a published
+category-agnostic model attains on this domain under identical data and
+schedule, not how it adapts.
+
+\begin{table}[t]
+  \centering
+  \caption{Source characters, merged validation split, identical seeded
+  episodes. Both models start from their own authors' released MP-100
+  checkpoint and receive the same 100-epoch fine-tune on the same corpus.
+  PCK@0.05 / endpoint error in pixels.}
+  \label{tab:cape}
+  \begin{tabular}{lccc}
+    \toprule
+    $K$ & EdgeCape (frozen enc.) & Ours (frozen enc.) & Ours \\
+    \midrule
+    1  & 0.3878 / 74.9 & 0.2291 / 98.3 & \textbf{0.6287} / 49.8 \\
+    3  & 0.5367 / 55.5 & 0.3163 / 79.3 & \textbf{0.7311} / 39.3 \\
+    5  & 0.5834 / 46.7 & 0.3393 / 73.4 & \textbf{0.7736} / 32.5 \\
+    10 & 0.6619 / 44.2 & 0.3763 / 66.4 & \textbf{0.8188} / 34.1 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% WRITE HERE. Three things, and the third is the one that keeps the paper
+% honest:
+%  1. columns 1 and 3 differ by +0.19 at K=5
+%  2. columns 2 and 3 differ by +0.434 -- the same model, the only change
+%     being whether the encoder receives gradient. This is the largest
+%     effect measured in this work and it supports the paper's thesis.
+%  3. columns 1 and 2 do NOT isolate the decoder: both encoders are frozen
+%     but they are DIFFERENT encoders, pretrained under different
+%     objectives. Make no architectural claim. The gap in (1) is bought by
+%     encoder adaptation, not by architecture.
+
+% ---------------------------------------------------------------------
+\subsection{Ablations}
+\label{sec:ablation}
+
+\begin{table}[t]
+  \centering
+  \caption{Component ablations. Each row is the full method with exactly one
+  element changed; all other settings are those of Table~\ref{tab:operating}.
+  PCK@0.05 after one round.}
+  \label{tab:ablation}
+  \begin{tabular}{llc}
+    \toprule
+    Component & Setting & PCK@0.05 \\
+    \midrule
+    \multicolumn{3}{l}{\emph{Support-ensemble filter}}\\
+    Draws $N$            & 1 (no ensemble) & \tbd \\
+                         & 3 (default)     & \tbd \\
+                         & 5               & \tbd \\
+    Prototype test       & disabled        & \tbd \\
+    Agreement radius     & $\varepsilon=0.03$ / $0.05$ / $0.08$ & \tbd \\
+    Frame threshold      & $m=4$ / $6$     & \tbd \\
+    Self-crop            & single-stage    & \tbd \\
+    \addlinespace
+    \multicolumn{3}{l}{\emph{Self-training loop}}\\
+    Rounds               & 1 / 2 / 3       & \tbd \\
+    Curriculum cap       & disabled        & \tbd \\
+    Teacher adapter      & disabled        & \tbd \\
+    \addlinespace
+    \multicolumn{3}{l}{\emph{Model}}\\
+    Aggregation $\mathcal{A}$ & mean / pointwise / set-aware & see \S\ref{sec:ablation-agg} \\
+    Contrastive term     & enabled         & see \S\ref{sec:ablation-supcon} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsubsection{Support aggregation}
+\label{sec:ablation-agg}
+
+% The negative result. Report it; do not bury it.
+\begin{table}[t]
+  \centering
+  \caption{Aggregation operator, paired over identical episodes, PCK@0.05 on
+  the source split after a 100-epoch fine-tune. The unweighted mean is retained.}
+  \label{tab:agg}
+  \begin{tabular}{lccc}
+    \toprule
+    $K$ & mean & pointwise & set-aware \\
+    \midrule
+    1  & \textbf{0.6287} & 0.6193 & 0.6178 \\
+    3  & \textbf{0.7311} & 0.7202 & 0.7300 \\
+    5  & \textbf{0.7736} & 0.7634 & 0.7653 \\
+    10 & \textbf{0.8188} & 0.8141 & 0.8084 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The mean matches or exceeds both learnable operators in all eight comparisons.
+We report this as a negative result. With roughly forty annotated images per
+character the scorer cannot recover its own estimation cost, and the spread
+across operators, at most 0.010, is an order of magnitude smaller than the
+adaptation effects of Section~\ref{sec:baselines}. This contrast is itself the
+argument for the emphasis of this work.
+% TODO: bootstrap CIs on the paired per-episode differences. A 0.010 spread
+% without an interval is not a result.
+
+\subsubsection{Keypoint-identity objective}
+\label{sec:ablation-supcon}
+
+\tbd{} % If this is not run, delete Section 3.7 from the method as well.
+       % An unmeasured component in the Method is a liability, not a feature.
+
+% ---------------------------------------------------------------------
+\subsection{Analysis}
+\label{sec:analysis}
+
+\paragraph{The gain scales with the domain gap.}
+Normalisation-only adaptation yields $+0.072\pm0.012$ PCK@0.05 on an unseen
+character and approximately zero ($+0.001$ at PCK@0.2) on characters present in
+$\Cs$. A model merely under-trained would improve in both cases; only adaptation
+produces this asymmetry.
+
+\paragraph{The filter, not the teacher, supplies the information.}
+Pseudo-labels retained by Equations~\eqref{eq:dispersion}
+and~\eqref{eq:tier2} reach 0.874 PCK@0.05 against ground truth, while the model
+that produced them scores 0.435 on the same character. Selection, not
+generation, is what makes self-training viable here.
+
+\paragraph{The two adaptation mechanisms are substitutes, not complements.}
+Applying the support adapter of Section~\ref{sec:adapter} after self-training
+\emph{reduces} accuracy ($0.619\to0.587$). Once the character is represented in
+the weights, fitting five shots overfits. We therefore present the adapter as
+the few-shot alternative that self-training supersedes, and do not report a
+combined configuration as a headline result.
+
+\paragraph{Support size and the scored joint set.}
+\tbd{} % PCK vs K with the |J|/21 column beside it. Without that column the
+       % curve is not interpretable, because the scored set contracts as K grows.
+
+% ---------------------------------------------------------------------
+\subsection{Validity of the held-out protocol}
+\label{sec:validity}
+
+Because $M_0$ is itself self-trained on $\Cs$, we verified that no held-out
+character entered its training corpus. The corpus contains 83 annotations whose
+images belong to a held-out character, all under a category identifier absent
+from the sampler's permitted class list, so none was ever drawn; no frame of the
+remaining two held-out characters appears under any name. Two further checks are
+reported: that no held-out frame carries a source category through a misassigned
+pseudo-label, and that the unlabelled pool contains no near-duplicate of a query
+frame, both characters' footage being mined from the same episodes.
+% \tbd -- neither of the two further checks has been run on every character.
+
+\paragraph{Limitations.}
+The published baseline is evaluated with the frozen encoder its design
+specifies; a variant with a trainable encoder is not evaluated here, and
+Table~\ref{tab:cape} shows that this choice accounts for a large share of the
+difference between the two systems. A fraction of the target footage shows two
+characters in frame, and the pseudo-labelling step emits one annotation per
+frame, so a plausible but misattributed pose can survive both filter tiers.

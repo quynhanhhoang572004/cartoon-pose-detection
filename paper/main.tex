@@ -1,0 +1,84 @@
+% =====================================================================
+%  Cartoon CAPE -- Overleaf entry point.
+%
+%  Upload the whole folder to Overleaf and set main.tex as the main
+%  document. It compiles with pdfLaTeX. Nothing else to configure.
+%
+%  TARGETING AN ELSEVIER JOURNAL (ESWA / KBS / Neurocomputing):
+%  comment out the \documentclass{article} line and the geometry line,
+%  then uncomment the elsarticle block below. elsarticle is installed on
+%  Overleaf. Keep everything else; the section files do not depend on the
+%  class.
+% =====================================================================
+
+\documentclass[11pt]{article}
+\usepackage[margin=2.4cm]{geometry}
+
+% --- Elsevier alternative -------------------------------------------
+% \documentclass[preprint,12pt]{elsarticle}
+% \journal{Expert Systems with Applications}
+% --------------------------------------------------------------------
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+\usepackage[capitalise]{cleveref}
+
+\title{Source-free adaptation of a category-agnostic pose estimator\\
+       to unseen cartoon characters}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+
+% --------------------------------------------------------------------
+% Sections 1 and 2 are not written yet. The placeholders below exist so
+% that the cross-references in method.tex and experiments.tex resolve
+% and the document compiles from day one. Replace them, do not delete
+% the \label commands.
+% --------------------------------------------------------------------
+\section{Introduction}
+\label{sec:intro}
+\textcolor{gray}{To be written. The three claims this paper can currently
+support: (i) self-training with a support-ensemble filter adapts a CAPE model
+to an unseen cartoon character without source data or target labels, by
+$+0.148$ to $+0.247$ PCK@0.05 across three characters; (ii) the filter, not
+the teacher, is what makes the pseudo-labels informative; (iii) adapting the
+visual representation dominates architectural choices in this domain. Do not
+claim an architectural advantage -- see \cref{sec:cape-baseline}.}
+
+\section{Related work}
+\label{sec:related}
+\textcolor{gray}{To be written. Three threads: category-agnostic pose
+estimation \cite{pomnet,capeformer,poseanything,edgecape,capex}; source-free
+domain adaptation \cite{shot,tent}, and its application to pose
+\cite{post}; and self-training \cite{noisystudent,fixmatch}. The
+positioning sentence: prior source-free pose work adapts a
+\emph{category-specific} model, whereas the support set of a
+\emph{category-agnostic} model is an input, and can therefore be resampled to
+expose the model's own uncertainty -- an axis of perturbation unavailable to
+those methods. Note that CapeX \cite{capex} moves in the opposite direction,
+discarding the support image in favour of text.}
+
+\input{method}
+
+\input{experiments}
+
+\section{Conclusion}
+\label{sec:conclusion}
+\textcolor{gray}{To be written.}
+
+\bibliographystyle{plain}
+\bibliography{refs}
+
+\end{document}

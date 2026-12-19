@@ -1,0 +1,59 @@
+% =====================================================================
+%  Figure -- the two-tier pseudo-label filter (Section 3.3)
+%
+%  PREAMBLE -- add to your main .tex:
+%    \usepackage{tikz}
+%    \usetikzlibrary{arrows.meta,positioning}
+%
+%  USE -- \input{fig_filter} inside the body of Section 3.3.
+%
+%  WIDTH -- wrapped in \resizebox{\columnwidth}{!}{...}, so it fits a
+%  one-column or two-column class without editing. For a double-column
+%  float in a twocolumn class, change figure to figure* and
+%  \columnwidth to \textwidth.
+% =====================================================================
+\begin{figure}[t]
+  \centering
+  \resizebox{\columnwidth}{!}{%
+  \begin{tikzpicture}[
+      font=\small,
+      box/.style={draw, rounded corners=1.5pt, align=center,
+                  inner sep=4pt, minimum height=8mm},
+      test/.style={box, very thick},
+      ->/.default=stealth,
+      ar/.style={-{Stealth[length=4pt]}, thin},
+    ]
+    \node[box] (x) {frame\\$x\in\mathcal{U}$};
+
+    \node[box, right=12mm of x, yshift=11mm]  (f1) {$\Phi(\mathcal{S}^{(1)},x)$};
+    \node[box, right=12mm of x]               (f2) {$\Phi(\mathcal{S}^{(2)},x)$};
+    \node[box, right=12mm of x, yshift=-11mm] (f3) {$\Phi(\mathcal{S}^{(3)},x)$};
+
+    \draw[ar] (x) -- (f1);
+    \draw[ar] (x) -- (f2);
+    \draw[ar] (x) -- (f3);
+
+    \node[test, right=12mm of f2] (t1) {$d_j<\varepsilon R$};
+    \draw[ar] (f1) -- (t1);
+    \draw[ar] (f2) -- (t1);
+    \draw[ar] (f3) -- (t1);
+
+    \node[test, right=10mm of t1] (t2) {$1-\langle g_j,\pi_j\rangle<\tau$};
+    \draw[ar] (t1) -- (t2);
+
+    \node[box, right=10mm of t2] (out) {retain if\\$\sum_j\tilde{v}_j\ge m$};
+    \draw[ar] (t2) -- (out);
+
+    \node[above=1mm of t1, font=\scriptsize] {dispersion};
+    \node[above=1mm of t2, font=\scriptsize] {prototype match};
+    \node[font=\scriptsize, align=center, below=2mm of f3]
+      {independent draws from $\mathcal{D}_{\mathrm{L}}$};
+  \end{tikzpicture}}
+  \caption{Pseudo-label selection. The first test is geometric: it rejects a
+  joint whose estimated position depends on which shots conditioned the model.
+  The second is semantic: it rejects a joint that is stable across draws but
+  whose local feature does not resemble its own keypoint type. A joint must pass
+  both tests, and a frame is admitted to training only if sufficiently many of
+  its joints do.}
+  \label{fig:filter}
+\end{figure}

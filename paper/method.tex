@@ -1,0 +1,571 @@
+% =====================================================================
+%  Section 3 -- Method
+%  Cartoon CAPE: source-free adaptation of a category-agnostic pose
+%  estimator to unseen characters.
+%
+%  PREAMBLE -- add these to your main .tex:
+%
+%    \usepackage{amsmath,amssymb}
+%    \usepackage{booktabs}
+%    \usepackage{algorithm}
+%    \usepackage{algpseudocode}
+%    \usepackage{tikz}                  % only for \input{fig_filter}
+%    \usetikzlibrary{arrows.meta,positioning,fit}
+%
+%  USE -- \input{method} in the document body, after \section numbering
+%  is established. Compile `test_method.tex` to check this file alone.
+%
+%  NOTATION -- the \providecommand block below defines every symbol used
+%  here. If your main file already defines one of these, its version
+%  wins, so the macros are safe to carry into the full manuscript.
+%
+%  CITATIONS -- \cite keys are placeholders: poseanything, edgecape,
+%  tent, noisystudent, supcon. Replace with your own .bib keys.
+% =====================================================================
+
+\providecommand{\Sset}{\mathcal{S}}
+\providecommand{\Dl}{\mathcal{D}_{\mathrm{L}}}
+\providecommand{\Dm}{\mathcal{D}}
+\providecommand{\Uset}{\mathcal{U}}
+\providecommand{\Qset}{\mathcal{Q}}
+\providecommand{\Jset}{\mathcal{J}}
+\providecommand{\Gr}{\mathcal{G}}
+\providecommand{\Cs}{\mathcal{C}_{\mathrm{s}}}
+\providecommand{\Pset}{\mathcal{P}}
+\providecommand{\Model}{\Phi_{\theta}}
+\providecommand{\ind}{\mathbf{1}}   % amssymb has no \mathbb{1} glyph
+\providecommand{\argmin}{\mathop{\mathrm{arg\,min}}}
+\providecommand{\softmax}{\operatorname{softmax}}
+\providecommand{\normalize}{\operatorname{normalize}}
+\providecommand{\Filter}{\operatorname{Filter}}
+\providecommand{\Train}{\operatorname{Train}}
+\providecommand{\Merge}{\operatorname{merge}}
+
+\section{Method}
+\label{sec:method}
+
+We first formalise the setting and fix notation (Section~\ref{sec:setting}),
+then summarise the graph-transformer category-agnostic pose estimator we build
+upon (Section~\ref{sec:prelim}). The three components of the proposed framework
+follow: a consistency criterion that converts the support set from a
+conditioning input into an uncertainty estimate and thereby selects reliable
+pseudo-labels (Section~\ref{sec:filter}); a parameter-efficient adaptation of
+the normalisation statistics from the few labelled shots
+(Section~\ref{sec:adapter}); and the cumulative self-training procedure that
+closes the loop (Section~\ref{sec:selftrain}). Design choices concerning the
+support aggregation operator and an auxiliary embedding objective are described
+in Sections~\ref{sec:agg} and~\ref{sec:supcon}, and the evaluation protocol,
+whose subtleties are specific to category-agnostic estimation, in
+Section~\ref{sec:protocol}.
+
+% ---------------------------------------------------------------------
+\subsection{Problem setting and notation}
+\label{sec:setting}
+
+Let a \emph{character} denote a visual category whose instances share a fixed
+keypoint layout of $J=21$ semantic joints and a skeleton
+$\Gr=(\mathcal{V},\mathcal{E})$. A category-agnostic pose estimator (CAPE)
+operates on \emph{episodes}. An episode consists of a support set
+%
+\begin{equation}
+  \label{eq:episode}
+  \Sset=\bigl\{(I_k,P_k,V_k)\bigr\}_{k=1}^{K},
+  \qquad P_k\in\mathbb{R}^{J\times 2},\quad V_k\in\{0,1\}^{J},
+\end{equation}
+%
+of $K$ annotated images with keypoint coordinates $P_k$ and visibility flags
+$V_k$, together with an unannotated query image $I_q$. All images are cropped to
+the character and padded to a square of side $R=256$. The estimator is a map
+%
+\begin{equation}
+  \label{eq:cape}
+  \Model:(\Sset,I_q,\Gr)\ \longmapsto\ \hat{P}_q\in[0,1]^{J\times 2},
+\end{equation}
+%
+whose parameters $\theta$ encode a matching procedure rather than the appearance
+of any particular category: the identity of the category enters only through
+$\Sset$. Two consequences organise the remainder of this section. First, a
+previously unseen character is specified by annotating a handful of images, not
+by retraining. Second---and this is the property the proposed method
+exploits---the same query can be estimated many times under different support
+sets drawn from the same pool, so the model can be interrogated about its own
+uncertainty without any additional labels.
+
+We consider a model trained on a set of source characters $\Cs$ and deployed on a
+target character $c_t\notin\Cs$. At adaptation time the source training data are
+assumed inaccessible, as is standard in source-free domain adaptation. Available
+for the target are a small labelled pool $\Dl$ of order ten images, from which a
+fixed support set $\Sset\subset\Dl$ is drawn and the remainder
+$\Qset=\Dl\setminus\Sset$ is held out for evaluation, and a pool $\Uset$ of
+unlabelled frames mined automatically from footage of the same character.
+
+Two trained models appear in this work and we name them apart, because the
+distinction governs how the results tables may be read. $\Phi_{\mathrm{src}}$ is
+obtained by fine-tuning a released MP-100 checkpoint on the labelled cartoon
+corpus of $\Cs$; it is the configuration compared against a published baseline
+under matched data and schedule. $M_0$ additionally undergoes four rounds of the
+self-training of Section~\ref{sec:selftrain} \emph{on the source characters},
+and is the starting point for every held-out character experiment. Reported
+adaptation gains are therefore measured on top of an already-adapted model, which
+makes them conservative rather than favourable.
+
+We also deliberately distinguish two regimes, since conflating them overstates
+what is achieved. In the \emph{support-supervised} regime the $K$ labelled shots may be
+used to adapt the model (Section~\ref{sec:adapter}); no source data are
+revisited, but target annotations are consumed. In the \emph{unsupervised}
+regime only $\Uset$ is used, through pseudo-labels the model generates for itself
+(Sections~\ref{sec:filter} and~\ref{sec:selftrain}); this regime is source-free
+and label-free, and it is the principal contribution. Results for the two are
+reported separately, and Section~\ref{sec:results} shows that they do not
+compose.
+
+% ---------------------------------------------------------------------
+\subsection{Preliminaries: graph-transformer CAPE}
+\label{sec:prelim}
+
+A shared encoder $f_{\theta}$ maps support and query images to dense feature maps
+$F_k,F_q\in\mathbb{R}^{C\times h\times w}$. Each annotated support keypoint is
+summarised by one token, obtained by pooling the support features under the
+Gaussian target $H_{k,j}$ rendered at that keypoint:
+%
+\begin{equation}
+  \label{eq:pool}
+  e_{k,j}=\sum_{u}H_{k,j}(u),
+  \qquad
+  t_{k,j}=\frac{1}{e_{k,j}+\epsilon}\sum_{u}H_{k,j}(u)\,F_k(u).
+\end{equation}
+%
+The normalising mass $e_{k,j}$ vanishes precisely when joint $j$ is unannotated
+or occluded in shot $k$, so it serves additionally as a per-shot visibility
+indicator $v_{k,j}=\ind[e_{k,j}>0]$, a fact used in Section~\ref{sec:agg}. The
+$K$ per-shot tokens of a joint are aggregated into a single keypoint query,
+masked by the episode-wide visibility $m_j=\prod_k v_{k,j}$, and linearly
+projected,
+%
+\begin{equation}
+  \label{eq:agg}
+  \hat{t}_j=W_q\Bigl(m_j\cdot\mathcal{A}\bigl(\{t_{k,j}\}_{k=1}^{K}\bigr)\Bigr),
+\end{equation}
+%
+with $\mathcal{A}$ the aggregation operator discussed in Section~\ref{sec:agg};
+unless stated otherwise $\mathcal{A}$ is the unweighted mean. A joint that is
+invisible in any single shot therefore contributes a zero token and is excluded
+from attention, which has direct consequences for evaluation
+(Section~\ref{sec:protocol}).
+
+A proposal generator produces an initial coordinate per joint by matching its
+token against every query location. Writing
+$g_j=\bigl(1+\tanh(\mathrm{MLP}(W_s\hat{t}_j))\bigr)\odot W_s\hat{t}_j$
+for a token-conditioned modulation of the support projection, the similarity map
+and the proposal are
+%
+\begin{equation}
+  \label{eq:proposal}
+  \sigma_j(u)=\bigl\langle W_q'F_q(u),\,g_j\bigr\rangle,
+  \qquad
+  p^{(0)}_j=\sum_{u}\softmax_u\bigl(\sigma_j\bigr)(u)\cdot c(u)\oslash(w,h),
+\end{equation}
+%
+where $c(u)$ is the centre of cell $u$. The soft-argmax is differentiable, so
+$\sigma$ receives gradient from the coordinate objective as well as from an
+auxiliary heatmap term. A stack of $L$ graph-transformer decoder layers, each
+attending over query features and over the skeleton $\Gr$, then refines the
+proposal by bounded residuals in logit space,
+%
+\begin{equation}
+  \label{eq:refine}
+  p^{(l)}_j=s\Bigl(\mathrm{MLP}_l\bigl(z^{(l)}_j\bigr)+s^{-1}\bigl(p^{(l-1)}_j\bigr)\Bigr),
+  \qquad s=\text{sigmoid}.
+\end{equation}
+%
+Let $N=\sum_j m_j$ be the number of jointly visible keypoints in an episode and
+$p^{\star}$ the ground truth normalised by image size. The model is trained with
+deep supervision at every refinement stage, the proposal included, together with
+a heatmap term on the similarity map,
+%
+\begin{equation}
+  \label{eq:loss}
+  \mathcal{L}=\sum_{l=0}^{L}\frac{1}{N}\sum_j m_j
+      \bigl\|p^{(l)}_j-p^{\star}_j\bigr\|_1
+    \;+\;\lambda_h\,\frac{1}{N}\sum_j m_j
+      \bigl\|s(\sigma_j)-\bar{H}_{q,j}\bigr\|_2^2,
+\end{equation}
+%
+with $\bar{H}_q$ the query target rescaled to unit peak and $\lambda_h=2$.
+Normalising by $N$ rather than by $J$ is necessary because the jointly visible
+set contracts as $K$ grows; a $J$-normalised objective would silently
+down-weight large-$K$ episodes.
+
+% ---------------------------------------------------------------------
+\subsection{Support-ensemble consistency for pseudo-label selection}
+\label{sec:filter}
+
+Self-training on a new domain requires a criterion that separates a trustworthy
+prediction from a confident error. Coordinate-regression pose estimators offer no
+calibrated score to threshold: the soft-argmax in~\eqref{eq:proposal} returns an
+expectation whose magnitude reflects the sharpness of a similarity map, not the
+correctness of its mode, and in our setting the two are weakly related. Heatmap
+peak values, the usual surrogate, inherit the same defect and are additionally
+miscalibrated under domain shift.
+
+We observe that category-agnostic estimation admits a consistency criterion
+unavailable to category-specific models. Because the support set is an
+\emph{input} rather than a property of the weights, a single query frame may be
+estimated under several support sets drawn from the same labelled pool. Each draw
+conditions the model differently while leaving the quantity being estimated
+unchanged. The dispersion of the resulting predictions is therefore an estimate
+of the model's epistemic uncertainty about that frame, obtained at the cost of
+additional forward passes and no additional annotation.
+
+\input{fig_filter}
+
+\subsubsection{Dispersion across support draws}
+\label{sec:filter-tier1}
+
+Given an unlabelled frame $x\in\Uset$, we draw $N$ support subsets
+$\Sset^{(1)},\dots,\Sset^{(N)}\subset\Dl$, each of size $K$, and estimate the
+pose under each. With $p^{(n)}=\Model(\Sset^{(n)},x,\Gr)$ and $\bar{p}$ their
+mean,
+%
+\begin{equation}
+  \label{eq:dispersion}
+  d_j=\max_{n\le N}\bigl\|p^{(n)}_j-\bar{p}_j\bigr\|_2,
+  \qquad
+  \hat{v}_j=\ind\bigl[d_j<\varepsilon R\bigr].
+\end{equation}
+%
+The retained estimate for joint $j$ is the ensemble mean $\bar{p}_j$, which
+additionally reduces variance relative to any individual draw. We take the
+maximum deviation rather than the standard deviation so that a single dissenting
+draw suffices to reject a joint. The asymmetry is intentional: an incorrect
+pseudo-label is propagated and amplified by subsequent training rounds, whereas a
+missing one merely withholds supervision, and the loss~\eqref{eq:loss} already
+handles missing joints through the mask $m_j$.
+
+\subsubsection{Prototype consistency}
+\label{sec:filter-tier2}
+
+Dispersion detects instability but not systematic error. If the model
+consistently places a given joint on the wrong body part, every support draw
+agrees and~\eqref{eq:dispersion} retains the point. We therefore add a semantic
+test in the feature space of the encoder. Keypoint prototypes are computed once
+per character by averaging the pooled tokens~\eqref{eq:pool} over the labelled
+pool, restricted to shots in which the joint is visible,
+%
+\begin{equation}
+  \label{eq:proto}
+  \pi_j=\normalize\!\left(
+    \frac{\sum_{i\in\Dl}v_{i,j}\,t_{i,j}}{\sum_{i\in\Dl}v_{i,j}+\epsilon}
+  \right),
+\end{equation}
+%
+The query feature is sampled bilinearly at the estimated location, giving
+$g_j=\normalize(F_q\langle\bar{p}_j\rangle)$, and the joint survives only if it
+passes both tests,
+%
+\begin{equation}
+  \label{eq:tier2}
+  \tilde{v}_j=\hat{v}_j\cdot\ind\bigl[\,1-\langle g_j,\pi_j\rangle<\tau\,\bigr],
+\end{equation}
+%
+and the frame is emitted as a training sample only if
+$\sum_j\tilde{v}_j\ge m$. Rejected joints are written as invisible rather than
+discarded with the frame, so that a partially reliable frame still contributes
+supervision for the joints it does support.
+
+\subsubsection{Two-stage localisation}
+\label{sec:filter-crop}
+
+Frames in $\Uset$ are complete animation frames, whereas training episodes are
+character crops. Applying the filter to a padded full frame therefore evaluates
+the model far from its training distribution and depresses both coverage and
+accuracy. We run the ensemble twice. A first pass, using~\eqref{eq:dispersion}
+alone, yields a coarse pose from which we take the axis-aligned box over the
+estimated joints, padded by $30\%$ per side and clamped to the frame; the full
+filter is then applied to that crop. Estimates are mapped back to original image
+coordinates by inverting the crop and pad-resize transforms.
+
+\subsubsection{Selecting the operating point}
+\label{sec:filter-thresholds}
+
+The thresholds $(\varepsilon,\tau,m)$ are chosen on a labelled subset of the same
+character by maximising the \emph{number of correct retained joints}, that is the
+product of coverage and accuracy, rather than accuracy alone. Self-training
+consumes correct labels, so a filter retaining $22\%$ of joints at $0.611$
+accuracy supplies fewer of them than one retaining $32\%$ at $0.599$. Accuracy is
+additionally constrained to exceed the model's own accuracy on that character,
+without which the pseudo-labels convey no information the model does not already
+possess. The frame-level threshold $m$ dominates the trade-off and is the
+parameter to tune first. Table~\ref{tab:operating} lists the resulting values.
+
+\begin{table}[t]
+  \centering
+  \caption{Operating point of the pseudo-label filter, used in all experiments.}
+  \label{tab:operating}
+  \begin{tabular}{llr}
+    \toprule
+    Symbol & Quantity & Value \\
+    \midrule
+    $N$           & support draws per frame                       & 3 \\
+    $K$           & shots per draw                                & 5 \\
+    $\varepsilon$ & dispersion radius, as a fraction of $R$        & 0.05 \\
+    $\tau$        & maximum cosine distance to the prototype       & 0.35 \\
+    $m$           & minimum retained joints per frame              & 4 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------------
+\subsection{Normalisation-only adaptation from the support shots}
+\label{sec:adapter}
+
+When the $K$ labelled shots may be used, the model can be moved toward the target
+character before any pseudo-labelling. Fine-tuning on five images overfits almost
+any parameterisation, so we restrict the trainable set to the affine parameters
+of every normalisation layer,
+%
+\begin{equation}
+  \label{eq:normparams}
+  \Theta_{\mathrm{n}}=\bigl\{\gamma,\beta:\ \text{LayerNorm},\ \text{BatchNorm},\ \text{GroupNorm}\bigr\},
+  \qquad
+  |\Theta_{\mathrm{n}}|=48{,}704\approx0.08\%\ \text{of}\ |\theta|,
+\end{equation}
+%
+following the parameter subset used by test-time entropy minimisation
+\cite{tent}. The objective, however, is supervised rather than entropic: we have
+labels for the support shots and therefore use them directly.\footnote{The
+objective of~\eqref{eq:adapt} is accordingly \emph{not} that of test-time entropy
+minimisation, from which only the choice of parameter subset is borrowed. We
+adapt the normalisation parameters alone, as that method does, but with a
+supervised objective on labelled support shots in place of an entropy objective
+on unlabelled test data.} Episodes are constructed by holding out one shot at a
+time, $E_k=(\Sset\setminus\{k\},I_k)$, and the held-out index is cycled across
+optimisation steps,
+%
+\begin{equation}
+  \label{eq:adapt}
+  \Theta^{\star}_{\mathrm{n}}
+    =\argmin_{\Theta_{\mathrm{n}}}\ \sum_{s=0}^{T-1}
+      \mathcal{L}\bigl(\Model(E_{s\bmod K})\bigr).
+\end{equation}
+%
+Because the query of each episode is excluded from its own support,
+\eqref{eq:adapt} optimises generalisation across the $K$ shots rather than
+reconstruction of them. We use $T=20$ Adam steps at a learning rate of
+$10^{-3}$; progress is monitored by the mean loss over all $K$ held-out
+episodes, evaluated identically before and after, since the per-step losses are
+each computed on a different held-out shot and are not comparable to one another.
+The resulting $\Theta^{\star}_{\mathrm{n}}$ is stored as a per-character adapter
+of approximately $0.2$~MB and composed with the shared weights at inference.
+
+Two observations support the choice of subset. Extending the trainable set to the
+keypoint head diverges at $K=5$, the support loss falling while held-out accuracy
+collapses. More importantly, the gain from~\eqref{eq:adapt} scales with the
+domain gap: it is approximately zero for characters present in $\Cs$ and
+substantial for unseen ones. This asymmetry distinguishes adaptation from the
+compensation of under-training, which would improve both.
+
+% ---------------------------------------------------------------------
+\subsection{Cumulative self-training}
+\label{sec:selftrain}
+
+Filtering produces data, not an adapted model. We close the loop over $R$ rounds,
+each teaching with the model produced by the previous one, so that label quality
+and model quality improve together \cite{noisystudent}. Let $M_0$ denote the
+source-trained model, $\Dm^{-\Qset}$ the labelled corpus with every held-out
+frame removed, and $C_c(\cdot)$ a per-character cap that retains manual
+annotations first and then the pseudo-labelled frames of smallest dispersion.
+Round $r$ is
+%
+\begin{equation}
+  \label{eq:round}
+  \tilde{Y}_r=\Filter\bigl(M_{r-1},\Uset\bigr),
+  \qquad
+  \Dm_r=\Dm^{-\Qset}\cup\Sset\cup C_{c_r}\bigl(\tilde{Y}_r\bigr),
+  \qquad
+  M_r=\Train\bigl(M_{r-1},\Dm_r\bigr).
+\end{equation}
+%
+Training resumes from $M_{r-1}$ rather than restarting from $M_0$, so each round
+inherits the previous one's gains; the pseudo-labels, in contrast, are
+regenerated from scratch each round, since a label produced by a weaker teacher
+should not persist once a better teacher is available.
+
+\begin{algorithm}[t]
+  \caption{Source-free adaptation to an unseen character}
+  \label{alg:selftrain}
+  \begin{algorithmic}[1]
+    \Require source-trained $M_0$; labelled pool $\Dl$; unlabelled frames
+      $\Uset$; cap schedule $c_{1..R}$
+    \State split $\Dl$ into support $\Sset$ and held-out $\Qset$; \textbf{record} the split
+    \State compute prototypes $\pi$ from $\Dl$ by~\eqref{eq:proto}
+    \For{$r=1$ \textbf{to} $R$}
+      \ForAll{$x\in\Uset$}
+        \State localise by a coarse pass, then evaluate
+          \eqref{eq:dispersion} and~\eqref{eq:tier2} on the crop
+      \EndFor
+      \State $\tilde{Y}_r\gets$ frames with $\sum_j\tilde{v}_j\ge m$; joints
+        outside $\tilde{v}$ marked invisible
+      \State $\Dm_r\gets\Merge(\Dm^{-\Qset},\Sset,\tilde{Y}_r)$ capped at $c_r$
+        per character, lowest dispersion first
+      \State \textbf{assert} $\Qset\cap\mathrm{images}(\Dm_r)=\varnothing$
+      \State $M_r\gets$ fine-tune $M_{r-1}$ on $\Dm_r$
+    \EndFor
+    \Ensure $M_R$, evaluated on $\Qset$ under the recorded split
+  \end{algorithmic}
+\end{algorithm}
+
+\subsubsection{Self-paced ordering}
+\label{sec:curriculum}
+
+The cap schedule $c_{1..R}$ exposes the student first to the frames on which the
+support draws agree most tightly, admitting harder frames as the model improves.
+A cap is not interchangeable with a stricter threshold. A threshold is a fixed
+bar, so a model that becomes over-confident in later rounds admits progressively
+more material and can flood the training set; a cap bounds the quantity and lets
+the dispersion ordering decide which frames fill it. The dispersion $d_j$
+of~\eqref{eq:dispersion} is already computed by the filter, so the ordering costs
+nothing.
+
+\subsubsection{Enforcing the held-out set}
+\label{sec:holdout}
+
+The split defining $\Sset$ and $\Qset$ is recorded once and reused by every round
+and every measurement. Held-out frames are excluded from the merged training
+corpus \emph{by image identity}, not merely omitted from the inputs assembled for
+a round. In our own data the same footage reached the corpus through a superseded
+annotation file in which two characters had not yet been separated, so that every
+held-out frame was present under a different category identifier; training
+sampled it, and the resulting gain would have been meaningless. A leak of this
+kind improves the reported figure and therefore never announces itself, so the
+invariant is asserted on the artefact that is actually trained on
+(the assertion step of Algorithm~\ref{alg:selftrain}) rather than inferred from how that
+artefact was constructed.
+
+% ---------------------------------------------------------------------
+\subsection{The support aggregation operator}
+\label{sec:agg}
+
+The operator $\mathcal{A}$ of~\eqref{eq:agg} fuses the $K$ per-shot tokens of a
+joint into a single query. The unweighted mean is optimal only if the shots are
+exchangeable and equally informative. Neither holds for animated characters:
+deformation of the same joint across frames is severe by design, and a token
+pooled at an occluded joint is pooled from an unrelated image region. We
+therefore considered a family of alternatives. A parameter-free variant weights
+each shot by its pooled mass, $\omega_{k,j}\propto e_{k,j}$. A learnable variant
+scores each shot and normalises over the support dimension, invisible shots being
+removed before the softmax so that they receive exactly zero weight,
+%
+\begin{equation}
+  \label{eq:attn}
+  \alpha_{k,j}=\softmax_k\bigl(s_{k,j}\bigr),
+  \qquad
+  s_{k,j}=
+  \begin{cases}
+    a^{\top}\varphi_{k,j}+b, & v_{k,j}=1,\\[2pt]
+    -\infty, & v_{k,j}=0,
+  \end{cases}
+\end{equation}
+%
+with either $\varphi_{k,j}=t_{k,j}$, which can express only an absolute notion of
+reliability, or the set-aware form
+$\varphi_{k,j}=[\,t_{k,j}\,;\,t_{k,j}-\mu_j\,]$, where $\mu_j$ averages the
+tokens of the \emph{visible} shots only. Restricting $\mu$ to visible shots is
+essential rather than cosmetic: an occluded shot's token is arbitrary, and
+admitting it to the reference makes the well-behaved shots appear anomalous. The
+scorer is a single linear map initialised to zero, so~\eqref{eq:attn} coincides
+exactly with the masked mean at initialisation and can depart from it only by
+learning.
+
+In our ablation (Section~\ref{sec:ablation-agg}) the unweighted mean matches or
+exceeds both learnable variants at every support size tested, and we retain it.
+We report the comparison because the construction is a natural one that a reader
+may expect to help, and because the outcome is informative: with on the order of
+forty annotated images per character, additional parameters in the aggregation
+path cannot recover their own estimation cost, whereas adapting the data
+(Sections~\ref{sec:filter} and~\ref{sec:selftrain}) yields improvements an order
+of magnitude larger. This observation motivates the emphasis of the present work.
+
+% ---------------------------------------------------------------------
+\subsection{Auxiliary keypoint-identity objective}
+\label{sec:supcon}
+
+Because all characters share one keypoint layout, the joint index is a label
+valid \emph{across} characters: the left ear of one character and the left ear of
+another are instances of the same semantic class. This permits a supervised
+contrastive term \cite{supcon} on the aggregated support tokens, which draws a
+joint type together across characters and separates distinct types, encouraging
+character-invariant keypoint semantics and sharpening the prototypes
+of~\eqref{eq:proto}. With $z_i$ the normalised token of a valid slot $i$, $y_i$
+its joint index, and $\Pset(i)=\{p\neq i: y_p=y_i\}$,
+%
+\begin{equation}
+  \label{eq:supcon}
+  \mathcal{L}_{\mathrm{c}}
+    =-\sum_{i:\,\Pset(i)\neq\varnothing}\frac{1}{|\Pset(i)|}
+      \sum_{p\in\Pset(i)}
+      \log\frac{\exp\bigl(z_i^{\top}z_p/T\bigr)}
+               {\sum_{n\neq i}\exp\bigl(z_i^{\top}z_n/T\bigr)},
+\end{equation}
+%
+with $T=0.1$ and a weight of $0.1$ when added to~\eqref{eq:loss}. We describe the
+term for completeness and evaluate it in Section~\ref{sec:ablation-supcon}; it is
+disabled in the configuration used for the main results.
+
+% ---------------------------------------------------------------------
+\subsection{Evaluation protocol}
+\label{sec:protocol}
+
+Two properties of category-agnostic evaluation determine whether a reported
+figure is interpretable, and both differ from conventional single-category pose
+benchmarks. They are stated here because they constrain the method as well as its
+assessment.
+
+\paragraph{Support-visibility masking.}
+A joint invisible in any support shot contributes a zero token and is masked out
+of attention by~\eqref{eq:agg}; the coordinate the model nonetheless emits for
+that slot is undefined. Scoring it would penalise the model for information it
+was never supplied. We therefore score the intersection
+$\Jset=\{j: V^q_j=1\ \wedge\ \prod_k V_{k,j}=1\}$ and report
+%
+\begin{equation}
+  \label{eq:pck}
+  \mathrm{PCK}@\rho=\frac{1}{|\Jset|}\sum_{j\in\Jset}
+    \ind\!\left[\frac{\|\hat{p}_j-p^{\star}_j\|_2}{\max(b_w,b_h)}<\rho\right],
+\end{equation}
+%
+normalised by the larger side of the ground-truth bounding box. Since $|\Jset|$
+contracts as $K$ grows, and the joints surviving the intersection are the more
+easily localised central ones, PCK increases with $K$ partly as an artefact of
+the scored set. We therefore report $|\Jset|/J$ alongside every support-size
+sweep, compare methods only at equal $K$, and accompany PCK with AUC and endpoint
+error, which are not subject to this effect. We also report the unmasked metric
+over all query-visible joints, which reflects what a deployed model delivers.
+
+\paragraph{Paired episodes.}
+Test episodes are generated under a fixed seed, so two models evaluated on the
+same annotation file with the same configuration encounter identical episodes,
+and all comparisons are paired at the episode level. Pairing is necessary rather
+than decorative: the support draw dominates the absolute score, with a spread
+roughly twice that of the effects under study, so an unpaired mean over a small
+number of trials conceals real differences. Per-character results use the single
+recorded draw of Algorithm~\ref{alg:selftrain}, since any other draw yields a
+query set containing images the model has been trained on.
+
+\paragraph{Comparability of baselines.}
+The published category-agnostic baseline \cite{edgecape} freezes its visual
+encoder, whereas the model considered here fine-tunes the encoder. A comparison
+restricted to these two configurations confounds the decoder architecture with
+whether the features adapt, and attributes the difference to neither. We
+therefore report a third configuration in which our encoder is frozen by the same
+mechanism. This configuration differs from ours-trainable in exactly one respect,
+the presence of gradient through the encoder, and the pair isolates the value of
+adapting the representation. It does \emph{not}, however, isolate the decoder
+when read against the baseline: freezing both encoders renders the features
+fixed, not equal, since the two models carry different encoders pretrained under
+different objectives. We therefore make no architectural claim, and report the
+baseline only as the accuracy a published method attains under the same data and
+schedule. All configurations are fine-tuned on the identical corpus with the
+identical schedule and evaluated at the same checkpoint-selection rule, which we
+state, since best-validation and final-epoch selection do not favour the
+configurations equally.

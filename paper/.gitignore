@@ -1,0 +1,13 @@
+# LaTeX build artefacts
+*.aux
+*.log
+*.out
+*.bbl
+*.blg
+*.toc
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+overleaf.zip
+test_method.pdf
+main.pdf
