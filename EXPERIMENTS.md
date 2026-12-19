@@ -10,6 +10,125 @@ when the command finishes.
 
 ---
 
+## E-plan · What to run next, in order (2026-12-19)
+
+Ranked by what each buys against what it costs. Tier 1 defends the paper's own
+contribution and is not optional; everything below it is strengthening.
+
+### Tier 1 -- the contribution is undefended without these
+
+| id | run | answers | cost |
+|---|---|---|---|
+| **A** | self-training, filter OFF: `--n-subsets 1`, no `--use-embedding`, `--single-stage` | is +0.148 the *filter*, or would any pseudo-label do? | 1 generate + 1 round |
+| **B** | tier 2 replaced by a plain confidence threshold | is the prototype test better than thresholding what the model already outputs? | 1 generate + 1 round |
+| **C** | `--n-subsets` 1 / 3 / 5, everything else fixed | the value of eq. (8) alone, one knob moved | 3 generates, 1 round each |
+
+**A is the one that can sink the paper.** If the unfiltered run also reaches
++0.14, the filter contributes nothing and the primary claim is gone. Better to
+find that here than in review. Note `--n-subsets 1` is what actually disables
+the ensemble -- dropping only `--use-embedding` leaves tier 1 running.
+
+**C subsumes part of A** and is the cleaner figure: a curve over N with the
+filter otherwise untouched. If PCK rises with N, support-set disagreement is
+carrying real information and eq. (8) is doing the work the paper says it does.
+
+### Tier 2 -- fairness, and a stronger claim than winning
+
+| id | run | answers |
+|---|---|---|
+| **D** | the same self-training pipeline on **EdgeCape**, 1 character, 1 round | does the method transfer to another CAPE model? |
+| **E** | `BACKBONE=trainable bash eval_baseline.sh edgecape source` | does EdgeCape close the gap once its encoder adapts? |
+
+**D changes what the paper claims.** Today: "our model beats EdgeCape", which
+E11 shows is bought by encoder adaptation, not architecture. With D: "our
+adaptation method improves *any* CAPE model" -- supported by the evidence,
+immune to the encoder confound, and immune to the architecture objection. One
+row is enough. `generate_pseudo.py` is written against our detector's API, so
+this is a port, not a flag.
+
+**E is now more urgent than it was.** E11 measured that freeing the encoder is
+worth +0.43 on our model; there is no reason to assume EdgeCape would gain less.
+If it is not run, say so in Limitations rather than letting a reviewer find it.
+
+### Tier 3 -- make the measurements harder to attack
+
+| id | run | why |
+|---|---|---|
+| **F** | re-pick support shots by maximum joint overlap (`select_to_annotate.py support`) | Goofy scores 7/21 joints today; the same 39 images support 19/21. Mickey and Minnie reach 21/21. **Invalidates every number measured under the old split** -- re-run the character end to end |
+| **G** | bootstrap CIs on the paired per-episode differences | the aggregation table spans 0.010; without an interval it is not a result |
+| **H** | stats-only floor (predict the mean pose) | gives every other number a scale |
+| **I** | `tools/check_pool_leakage.py` on Minnie's `query.json` | the only held-out character never checked for near-duplicate pool frames |
+
+### Tier 4 -- cheap ablations, already flags
+
+`--eps` 0.03/0.05/0.08 · `CURRICULUM` on/off · `ROUNDS` 1/2/3 ·
+`TEACHER_ADAPTER` 0/1 · `--single-stage` on/off. Each is one existing switch;
+none needs new code.
+
+---
+
+## E-leak · Was the held-out set leaked into the source self-training base? (2026-12-19)
+
+`train_pseudo.sh` starts the held-out characters from
+`work_dirs/selftrain_r4/best_PCK_epoch_40.pth`, a model self-trained on the five
+source characters. If that model had seen Mickey, Minnie or Goofy, "held out"
+would be false and every gain in E1 would be inflated. Checked, because the
+image folder looks alarming at first glance.
+
+| check | result |
+|---|---|
+| frames in `server_data/selftrain_images` | 6830 |
+| of which named `mickey_mouse_*` | **55** |
+| those 55 vs `data/coco_mickey.json` (59 labelled) | 48 shared |
+| those 55 vs `data/coco_minnie.json` (43 labelled) | 35 shared |
+| `goofy`/`minnie` in any corpus image name | **0** |
+| `mickey_mouse_*` annotations in `merged/coco_train.json` | 83, all **category 6** |
+| r4 run's `valid_class_ids` (train, val and test blocks) | **`[1, 2, 3, 4, 5]`** |
+
+**Verdict: not leaked.** The Mickey files sit in the `img_prefix` folder and
+their annotations sit in the json, but category 6 is absent from
+`valid_class_ids`, so `TransformerPoseDataset` never samples them -- the same
+mechanism `smoke_merged.py` documents. Goofy (7) and Minnie (8) do not appear in
+the corpus under any name. Source: `server_data/selftrain_r4/20261006_042936.log`
+lines 202, 240, 276.
+
+**One hole left, and it needs the server.** `valid_class_ids` filters by
+*category*, not by filename. If `data/coco_selftrain_r4.json` happened to carry a
+`mickey_mouse_*` frame under a **source** category -- a pseudo-label that landed
+on the wrong character -- the filter would not catch it. The json is not in this
+repo. Run:
+
+```bash
+python - <<'EOF'
+import json
+d = json.load(open('data/coco_selftrain_r4.json'))
+n = {im['id']: im['file_name'] for im in d['images']}
+bad = [n[a['image_id']] for a in d['annotations']
+       if n[a['image_id']].startswith('mickey_mouse_') and a['category_id'] in (1,2,3,4,5)]
+print('mickey frames under a SOURCE category:', len(bad), bad[:5])
+EOF
+```
+
+Must print 0. Until it does, the held-out claim rests on the category filter
+alone rather than on filename and category together.
+
+**Reporting consequence, regardless of the above.** Two different models are
+called "ours" in this project and the paper must not reuse the word:
+
+| table | model | starting point |
+|---|---|---|
+| vs EdgeCape, source split | ours | `cartoon_test_ckpt.pth` (MP-100 release) + 100 ep |
+| held-out characters | `M_0` | `selftrain_r4` (4 rounds on the source characters) |
+
+`eval_baseline.sh:177` pins the first, so the EdgeCape comparison does **not**
+include the source self-training and the two methods start from comparable
+MP-100 releases. The E1 base of 0.435 / 0.416 / 0.352 belongs to the second
+model, which is already adapted -- so the self-training deltas are measured on
+top of a stronger starting point than a reader will assume. That makes them
+conservative, and the paper should say so rather than leave it to be found.
+
+---
+
 ## E0 · Prerequisites (do this first, it is not optional)
 
 - [ ] **Mine more unlabelled frames for Mickey and Minnie**
@@ -582,10 +701,60 @@ provably unchanged and only the gradient disappears.
 character, and the headline row is the thing to re-examine -- not a result to
 quietly drop.
 
-- [ ] `BACKBONE=frozen bash eval_baseline.sh ours source` -- the row above.
+- [x] `BACKBONE=frozen bash eval_baseline.sh ours source` -- **run 2026-12-19,
+      result below.**
 - [ ] Optional, lower priority: `BACKBONE=trainable bash eval_baseline.sh
       edgecape source`, which answers whether their design survives adaptation
       at all.
+
+### Result, 2026-12-19: the frozen row, and what it actually settles
+
+`out/baseline_ours_frozen_source.txt`. Same json, same seeded episodes, same
+AND-mask as the other two rows; 100 epochs, val PCK@0.2 0.8718 at epoch 100.
+
+PCK@0.05 / EPE(px), source split:
+
+| K | EdgeCape (frozen) | ours, frozen | ours, adapts |
+|---|---|---|---|
+| 1  | 0.3878 / 74.9 | **0.2291** / 98.3 | 0.6287 / 49.8 |
+| 3  | 0.5367 / 55.5 | **0.3163** / 79.3 | 0.7311 / 39.3 |
+| 5  | 0.5834 / 46.7 | **0.3393** / 73.4 | 0.7736 / 32.5 |
+| 10 | 0.6619 / 44.2 | **0.3763** / 66.4 | 0.8188 / 34.1 |
+
+**Rows 2-3 are clean and they are the paper's thesis.** Identical model, data,
+schedule and episodes; the only difference is whether `extract_features` runs
+under `no_grad`. Adapting the encoder is worth **+0.400 / +0.415 / +0.434 /
++0.443** PCK@0.05. Nothing else in this project comes close to that effect
+size -- the aggregation family spans 0.010 and self-training gives +0.148.
+
+Freezing also costs precision far more than placement: at K=5 the frozen model
+still reaches PCK@0.2 = 0.863 but only 0.339 @0.05. Frozen MP-100 features put
+the keypoint in the right region and cannot resolve cartoon-specific detail.
+
+**Rows 1-2 do NOT isolate the head, and the earlier plan in this file was
+wrong to say they would.** Freezing both backbones makes the features *fixed*,
+not *equal*: EdgeCape runs a self-supervised DINOv2 ViT-S/14 that was designed
+to be used frozen, ours runs a Swin-V2 trained for MP-100 CAPE and then pinned.
+The comparison is frozen-system against frozen-system. To isolate the head both
+would have to sit on the same frozen encoder -- `configs/cartoon/
+train_merged_dinov2.py` makes that possible, and it is the only legitimate
+architecture comparison available here.
+
+What rows 1-2 do settle, negatively: **the headline +0.19 is not an
+architecture win and must never be written as one.** In the one configuration
+where both models are frozen, ours loses by 0.159 to 0.286. Whatever the cause,
+head or backbone, the gap in the two-row table is bought by encoder adaptation
+and by nothing else.
+
+**The pre-registered surprise did not happen.** Ours-frozen came out far worse,
+not better, so the end-to-end fine-tune is not overfitting the ~43 images per
+character; the headline row stands as measured.
+
+**Do not spend a run on the DINOv2 head comparison.** The paper claims
+adaptation, not architecture, and this result makes the adaptation claim
+stronger than any architecture row could. The two missing adaptation baselines
+-- self-training with no filter, and a confidence threshold in place of the
+embedding filter -- attack the actual contribution and should take the slot.
 
 ### Verified: the baseline was not under-trained
 
