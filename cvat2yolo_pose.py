@@ -44,6 +44,9 @@ CHARACTER_TO_CLASS = {
 # names list ordered by id (index == class id)
 NAMES = [c for c, _ in sorted(CHARACTER_TO_CLASS.items(), key=lambda kv: kv[1])]
 
+# The generic skeleton label older exports used. A skeleton may instead carry a
+# character name from CHARACTER_TO_CLASS, which then wins over the filename --
+# that is the only way to annotate two characters in one frame.
 SKELETON_LABEL = "character_with_ears"
 
 
@@ -127,20 +130,34 @@ def convert(xml_path, images_zip, output_dir, train_ratio=0.8, pad=0.2, seed=0):
         fname = image.get("name")
         W, H = int(image.get("width")), int(image.get("height"))
 
-        skeletons = image.findall(f'.//skeleton[@label="{SKELETON_LABEL}"]')
+        skeletons = image.findall('.//skeleton')
         if not skeletons:
             stats["dropped_no_skeleton"] += 1          # tag you deleted -> skip image
             continue
 
+        # Which character does the FILE belong to. Only used as a fallback and
+        # to choose the train/val split, so one value per image is enough.
         char = character_of(fname)
-        if char is None:
-            print(f"  ! unknown character prefix, skipped: {fname}")
-            stats["dropped_unknown_char"] += 1
-            continue
-        cls = CHARACTER_TO_CLASS[char]
 
         label_lines = []
         for sk in skeletons:
+            # The skeleton's own CVAT label wins when it names a character.
+            # This is what lets two characters share a frame: Mickey and Minnie
+            # are in the same shot, so the filename prefix cannot tell them
+            # apart and labelling by prefix silently turns both into Mickey.
+            sk_label = sk.get("label")
+            sk_char = sk_label if sk_label in CHARACTER_TO_CLASS else char
+            if sk_char is None:
+                print(f"  ! skeleton label {sk_label!r} is not a character and "
+                      f"the filename has no known prefix, skipped: {fname}")
+                stats["dropped_unknown_char"] += 1
+                continue
+            if sk_label not in CHARACTER_TO_CLASS and sk_label != SKELETON_LABEL:
+                print(f"  ! unexpected skeleton label {sk_label!r} in {fname}, "
+                      f"treating it as {sk_char}")
+            cls = CHARACTER_TO_CLASS[sk_char]
+            stats[f"skeletons_{sk_char}"] += 1
+
             flat, n_vis = parse_skeleton(sk, W, H)
             if n_vis < 2:
                 stats["dropped_skeleton_too_few_kpts"] += 1
@@ -163,7 +180,7 @@ def convert(xml_path, images_zip, output_dir, train_ratio=0.8, pad=0.2, seed=0):
             stats["dropped_missing_image"] += 1
             continue
 
-        per_char_images[char].append((fname, label_lines))
+        per_char_images[char or "unknown_prefix"].append((fname, label_lines))
         stats["total_skeletons"] += len(label_lines)
 
     # split per character so each appears in both train and val
