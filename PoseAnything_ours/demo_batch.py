@@ -127,6 +127,42 @@ def pose_dist(qa, sa):
     return float(np.linalg.norm(q[m] - s[m], axis=1).mean())
 
 
+INCOMPARABLE = 1e8   # pose_dist's "too few shared joints" sentinel is 1e9
+
+
+def pick_diverse(cands, n, rng):
+    """Choose n queries that are far apart IN POSE, by farthest-point sampling.
+
+    A random draw over frames is not a random draw over poses. A shot held for
+    two seconds contributes dozens of near-identical frames, so `rng.shuffle`
+    fills the sheet with the same pose repeated and shows nothing about the
+    model's range. On Minnie's 38 query frames, 32 of the pairs sit within 0.05
+    of each other, so this is the normal case, not an unlucky draw.
+
+    Frames that cannot be compared (fewer than 3 joints in common, which
+    pose_dist flags with 1e9) are pushed to the back rather than to the front,
+    where "infinitely far" would otherwise make them the first picks.
+    """
+    pool = list(cands)
+    if len(pool) <= n:
+        return pool
+    rng.shuffle(pool)                      # --seed decides the starting frame
+    picked = [pool[0]]
+    d = [pose_dist(pool[0], c) for c in pool]
+    while len(picked) < n:
+        best, bd = -1, -1.0
+        for j, dj in enumerate(d):
+            if dj >= INCOMPARABLE or dj <= 0:
+                continue
+            if dj > bd:
+                best, bd = j, dj
+        if best < 0:
+            break                          # nothing comparable and distinct left
+        picked.append(pool[best])
+        d = [min(d[j], pose_dist(pool[best], pool[j])) for j in range(len(pool))]
+    return picked
+
+
 def draw_pose(img256_rgb, pts, vis, radius, thick):
     """Draw skeleton (green) + keypoints (red) with controllable thickness."""
     im = img256_rgb.copy()
@@ -169,6 +205,9 @@ def parse_args():
     p.add_argument('--thick', type=int, default=1, help='skeleton line thickness')
     p.add_argument('--single-only', type=int, default=1,
                    help='1 = use only single-character frames (avoid Mickey+Minnie)')
+    p.add_argument('--query-sample', choices=['diverse', 'random'], default='diverse',
+                   help="how --per-cat queries are chosen: 'diverse' spreads them "
+                        "in pose space, 'random' is the old plain shuffle")
     p.add_argument('--seed', type=int, default=0)
     p.add_argument('--device', default='cuda')
     return p.parse_args()
@@ -327,8 +366,11 @@ def main():
             q_choices = [q for q in chosen_qry if q['category_id'] == cat]
             n_queries = len(q_choices)
         else:
-            q_choices = list(cands)
-            rng.shuffle(q_choices)
+            if a.query_sample == 'diverse':
+                q_choices = pick_diverse(cands, a.per_cat, rng)
+            else:
+                q_choices = list(cands)
+                rng.shuffle(q_choices)
             n_queries = a.per_cat
         for q in q_choices[:n_queries]:
             if chosen_sup is not None:
