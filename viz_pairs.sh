@@ -73,7 +73,7 @@ else
   : "${CKPT:=$ROOT/data/ckpt_slim/selftrain_r4_ep40.pth}"
 fi
 : "${CONFIG:=configs/cartoon/selftrain.py}"
-: "${SHOTS:=1}"
+: "${SHOTS:=1}"   # one K, or several: SHOTS="1 3 5 10" sweeps them
 # RENDER=0 rebuilds the sheets from pictures already on disk. Rendering is the
 # slow half and it does not change when only the layout does.
 : "${RENDER:=1}"
@@ -271,41 +271,54 @@ for name in $CHARS; do
   # Pictures on disk must carry the model that drew them. Without that,
   # RENDER=0 puts today's title bar on yesterday's pictures -- a sheet that
   # names a checkpoint it was not made with is worse than no sheet.
-  stamp=$OUT/$name/.model
+  # SHOTS may name several K. Each gets its own directory and its own sheet:
+  # demo_batch names its files after the query, so two K writing into one
+  # directory leaves whichever files the other did not overwrite, and montage
+  # globs the lot into a sheet that mixes them.
+  for K in $SHOTS; do
+  if [ "$(echo "$SHOTS" | wc -w)" -gt 1 ]; then tag=${name}_k$K; else tag=$name; fi
+  stamp=$OUT/$tag/.model
   rendered=1
   if [ "$RENDER" = 0 ]; then
     was=$(cat "$stamp" 2>/dev/null || echo '')
     if [ -z "$was" ]; then
-      echo "  !! RENDER=0 but $OUT/$name has no record of its model -- skipping"
+      echo "  !! RENDER=0 but $OUT/$tag has no record of its model -- skipping"
       echo "     (rendered before this check existed; re-run with RENDER=1)"
       FAILED="$FAILED $name"; continue
     fi
     if [ "$was" != "$label" ]; then
       echo "  !! RENDER=0: these pictures came from"
       echo "       $was"
-      echo "     but $name now resolves to"
+      echo "     but $tag now resolves to"
       echo "       $label"
       echo "     -- skipping rather than mislabelling. Re-run with RENDER=1."
       FAILED="$FAILED $name"; continue
     fi
-    echo "  (RENDER=0: reusing $OUT/$name, drawn by $was)"
-  elif ! "$PY" demo_batch.py --config "$CONFIG" --checkpoint "$ck" "${ADOPT[@]}" \
-        --ann "$ann" --img-dir "$imgs" --category "$cat_id" \
-        --num-shots "$SHOTS" --per-cat "$PER" \
-        --outdir "$OUT/$name" 2>&1 | tail -6; then
-    rendered=0
+    echo "  (RENDER=0: reusing $OUT/$tag, drawn by $was)"
+  else
+    # RENDER=1 means "draw these again". demo_batch only ever adds files, so
+    # without this the previous run's pairs survive under their own query
+    # names and montage stacks them alongside today's.
+    rm -rf "$OUT/$tag"
+    if ! "$PY" demo_batch.py --config "$CONFIG" --checkpoint "$ck" "${ADOPT[@]}" \
+          --ann "$ann" --img-dir "$imgs" --category "$cat_id" \
+          --num-shots "$K" --per-cat "$PER" \
+          --outdir "$OUT/$tag" 2>&1 | tail -6; then
+      rendered=0
+    fi
   fi
   if [ "$rendered" = 1 ]; then
     [ "$RENDER" = 0 ] || printf '%s' "$label" > "$stamp"
     # One sheet per character: each support beside its own prediction, one row
     # per query. demo_batch writes two files per query, so five queries is ten
     # files with nothing saying which support produced which prediction.
-    "$PY" tools/montage.py "$OUT/$name" -o "$OUT/sheet_$name.png" \
-          -t "$name  --  K=$SHOTS, support = pose nearest the query  --  $label" || true
+    "$PY" tools/montage.py "$OUT/$tag" -o "$OUT/sheet_$tag.png" \
+          -t "$name  --  K=$K, support = pose nearest the query  --  $label" || true
   else
     echo "!! $name FAILED -- continuing"
     FAILED="$FAILED $name"
   fi
+  done   # K
 done
 
 echo
@@ -313,9 +326,10 @@ echo "================ done ================"
 echo "One sheet per character -- this is what to look at and what to send:"
 ls -1 "$OUT"/sheet_*.png 2>/dev/null | sed 's/^/  /' || echo "  (none)"
 echo
-echo "Each row is ONE support (its pose nearest the query) beside the"
-echo "prediction on that query. If these look good while the K=5 numbers do"
-echo "not, the aggregation is losing what the single best shot already had."
+echo "Each row is the support set (poses nearest the query) beside the"
+echo "prediction on that query. If K=1 looks good while the K=5 numbers do"
+echo "not, the aggregation is losing what the single best shot already had --"
+echo "which is what SHOTS=\"1 3 5 10\" lets you see rather than infer."
 echo
 echo "To see them in a notebook:"
 echo "  from IPython.display import Image, display"
