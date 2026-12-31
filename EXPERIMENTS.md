@@ -848,17 +848,30 @@ is what the AND computes. Dropping the nine rarest joints moves the expected
 *placing* 232 points as occluded, which is an hour of CVAT work.
 
 **Re-picking the support set is the cheap fix, and it is enough.** On the
-existing 29 labels, `select_to_annotate.py support` reaches an intersection of
-**10/21 against the draw's 1/21**, which raises n from 23 to **162** and leaves
-no query scoring nothing. Step size falls 0.0435 → 0.0062, and 10/21 is already
-inside the band Minnie (13) and Goofy (7) were reported from.
+existing 29 labels, searching all C(29,5)=118755 combinations reaches an
+intersection of **12/21 against the draw's 1/21**, raising n from 23 to **153**
+and leaving no query scoring nothing. Step size falls 0.0435 → 0.0065, and
+12/21 is inside the band Minnie (13) and Goofy (7) were reported from.
 
 | support set | intersection | n | zero-scoring queries |
 |---|---|---|---|
 | `random.Random(0)` draw, as run | 1/21 | 23 | 1/24 |
 | greedy max-overlap | 10/21 | 162 | 0/24 |
+| **exhaustive optimum** | **12/21** | **153** | **0/24** |
 
-**Round 2 is not the next step.** Minnie's r1 → r2 was worth +0.053; on n=23
+Greedy was not good enough, and the shortfall is qualitative. Its 10 joints are
+the face and both arms with no hips, legs or tail; the optimum's 12 run from
+nose to tail_tip. A number measured on the first set would be a result about
+faces, so the 6% fewer scored points is the right trade. Exactly one of the
+118755 combinations reaches 12.
+
+**And drawing the shots at random is not an alternative.** Over 10000 draws the
+median intersection is 3/21, 71.6% give three or fewer, and 0.19% reach even
+greedy's 10. The 1/21 this character was first measured at was close to the
+typical outcome rather than bad luck, which is why the selection has to be a
+declared step rather than a seed.
+
+**Round 2 was not the next step.** Minnie's r1 → r2 was worth +0.053; on n=23
 that is 1.2 scored points, indistinguishable from noise, so the round cannot be
 read even if it works. And changing the support set invalidates r1 anyway —
 the shots are in the training json and are the pseudo-label teacher's pool — so
