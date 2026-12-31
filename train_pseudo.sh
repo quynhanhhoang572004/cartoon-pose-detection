@@ -72,6 +72,16 @@ if [ -d "$KIN" ] && [ -z "${ROOT:-}" ]; then
   # Pin the eval dataset when you know it; everything else is found by name.
   KEVAL=${KEVAL:-$KIN/datasets/hoangngocquynhanh/mickey-minnie-eval}
   [ -d "$KEVAL" ] || { echo "  note: $KEVAL not attached, searching $KIN"; KEVAL=$KIN; }
+  # The pin disambiguates; it must not constrain. Each new character arrives in
+  # its own dataset, so the pinned one stops holding coco_<name>.json the first
+  # time the character is not Mickey -- and the failure reads "attach the
+  # dataset that holds it" while that dataset IS attached, just not pinned.
+  # Fall back to searching everything, which is what the pin is an optimisation
+  # over, not a precondition for.
+  if [ -z "$(find "$KEVAL" -name "coco_${NAME}.json" -print -quit 2>/dev/null)" ]; then
+    echo "  note: coco_${NAME}.json is not under $KEVAL, searching $KIN"
+    KEVAL=$KIN
+  fi
 
   # Resolve by FILENAME, never by dataset slug: a slug changes when someone
   # renames or re-versions a dataset, the filename does not. But refuse to
@@ -106,7 +116,11 @@ EOF
 )
     [ -n "$EV_FIRST" ] && CHR_IMGS=$(dirname "$(kfind "$EV_FIRST" "$KEVAL")")
   fi
-  : "${UNLAB:=$(dirname "$CHR_IMGS")/unlabeled}"
+  # ":-." and not ":-": dirname of the empty string is "." either way, and the
+  # check below already rejects ".". What matters is only that `set -u` does
+  # not abort here with "CHR_IMGS: unbound variable", which fires before the
+  # message written to explain this very case and names the wrong problem.
+  : "${UNLAB:=$(dirname "${CHR_IMGS:-.}")/unlabeled}"
   # The training images sit beside coco_train.json, but the depth has moved
   # between dataset versions.
   if [ -z "${LBL_IMGS:-}" ]; then
