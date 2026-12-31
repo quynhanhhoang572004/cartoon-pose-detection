@@ -309,6 +309,59 @@ def cmd_support(a):
 
 
 # --------------------------------------------------------------------------- #
+#  mode: pack                                                                  #
+# --------------------------------------------------------------------------- #
+def cmd_pack(a):
+    """Zip frames for a CVAT task: flat, images only, hold-out checked.
+
+    CVAT rejects or silently nests a zip that has folders in it, and an eval
+    frame that sneaks into an annotation task becomes training data later with
+    nothing to announce it. Both are checked here rather than hoped for.
+    """
+    import zipfile
+
+    files, seen = [], {}
+    for src in a.src:
+        imgs = _images(src)
+        if not imgs:
+            raise SystemExit(f'{src}: no images')
+        print(f'{src}: {len(imgs)} frames')
+        for f in imgs:
+            if f.name in seen:
+                raise SystemExit(
+                    f'!! {f.name} appears in both {seen[f.name]} and {src}; '
+                    'it would be annotated twice. Rename or drop one.')
+            seen[f.name] = src
+            files.append(f)
+
+    # The hold-out invariant, asserted on the artefact rather than assumed:
+    # a frame that is already an eval frame must never enter a labelling task.
+    for hj in a.exclude_coco or []:
+        d = json.load(open(hj, encoding='utf-8'))
+        held = {im['file_name'] for im in d['images']}
+        clash = sorted(n for n in seen if n in held)
+        if clash:
+            raise SystemExit(
+                f'!! {len(clash)} frame(s) are already in {hj} (eval set): '
+                f'{clash[:5]} ... annotating them would leak. Drop them first.')
+        print(f'hold-out {hj}: {len(held)} frames, 0 of them in this zip')
+
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_STORED) as z:
+        for f in files:
+            z.write(f, arcname=f.name)          # flat: arcname is the bare name
+
+    with zipfile.ZipFile(out) as z:
+        names = z.namelist()
+    assert len(names) == len(files), 'zip lost files'
+    assert not any('/' in n for n in names), 'zip is not flat'
+    assert all(Path(n).suffix.lower() in IMG_EXT for n in names), 'non-image in zip'
+    mb = out.stat().st_size / 1e6
+    print(f'\n{out}  {len(names)} frames, {mb:.1f} MB, flat, images only')
+
+
+# --------------------------------------------------------------------------- #
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -339,6 +392,13 @@ def main():
     p.add_argument('--rest', help='write the held-out query.json here')
     p.add_argument('--seed', type=int, default=0, help='the random draw to compare against')
     p.set_defaults(fn=cmd_support)
+
+    p = sub.add_parser('pack', help='zip frames into a CVAT-ready task archive')
+    p.add_argument('src', nargs='+', help='folder(s) of frames to put in the zip')
+    p.add_argument('--out', required=True, help='the .zip to write')
+    p.add_argument('--exclude-coco', nargs='*',
+                   help='hold-out COCO json(s); fail if any of their frames is here')
+    p.set_defaults(fn=cmd_pack)
 
     a = ap.parse_args()
     a.fn(a)
