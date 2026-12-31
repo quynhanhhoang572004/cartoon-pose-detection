@@ -260,6 +260,13 @@ def main():
                     help='cap the support size inside leave-one-out episodes (0 = use all shots-1)')
     ap.add_argument('--trials', type=int, default=3,
                     help='random support/query splits to average (5-shot results swing a lot)')
+    ap.add_argument('--support-coco',
+                    help='pin the support shots to this json instead of drawing '
+                         'them with Random(seed). Needed whenever the support set '
+                         'was CHOSEN rather than drawn -- by default this script '
+                         'only agrees with adapt_character.py because both run the '
+                         'same shuffle, and a chosen support.json breaks that '
+                         'agreement silently, putting trained-on images in the query set')
     ap.add_argument('--save-adapted', metavar='PATH',
                     help="save trial 0's adapted weights, so generate_pseudo.py "
                          'can pseudo-label with the adapted teacher instead of '
@@ -297,19 +304,53 @@ def main():
     if len(anns) < a.shots + 1:
         raise SystemExit(f'need >= {a.shots + 1} labeled images, have {len(anns)}')
     skeleton = next(c['skeleton'] for c in coco['categories'] if c['id'] == a.category)
+
+    # A pinned support set replaces the shuffle. Without this, the only reason
+    # trial 0 matches adapt_character.py's support.json is that both run
+    # Random(seed).shuffle over the same annotation order -- a convention, not a
+    # read. Choosing the shots (select_to_annotate.py support) breaks it, and the
+    # failure is silent and flattering: the trained-on shots land in the queries.
+    pinned = None
+    if a.support_coco:
+        sup = json.load(open(a.support_coco))
+        want = {an['id'] for an in sup['annotations'] if an['category_id'] == a.category}
+        if not want:
+            raise SystemExit(f'{a.support_coco}: no category {a.category} annotations')
+        have = {an['id'] for an in anns}
+        missing = want - have
+        if missing:
+            raise SystemExit(
+                f'{len(missing)} of {len(want)} support annotation ids are absent '
+                f'from --coco -- the two jsons do not describe the same labelling, '
+                f'so the query set cannot be trusted. First missing id: '
+                f'{sorted(missing)[0]}')
+        pinned = ([an for an in anns if an['id'] in want],
+                  [an for an in anns if an['id'] not in want])
+        if len(pinned[0]) != a.shots:
+            print(f'[data] --shots {a.shots} -> {len(pinned[0])}, set by --support-coco')
+            a.shots = len(pinned[0])
+        if a.trials != 1:
+            print(f'[data] --trials {a.trials} -> 1: a pinned support set has one draw')
+            a.trials = 1
+
     print(f'[data] category {a.category}: {len(anns)} labeled images '
-          f'-> {a.shots} support / {len(anns) - a.shots} query per trial')
+          f'-> {a.shots} support / {len(anns) - a.shots} query per trial'
+          + (f' (support pinned to {a.support_coco})' if pinned else ''))
 
     agg = {'base': {t: [] for t in THRS}, 'tta': {t: [] for t in THRS},
            'base_epe': [], 'tta_epe': [],
-           'base_all': {t: [] for t in THRS}, 'base_all_epe': []}
+           'base_all': {t: [] for t in THRS}, 'base_all_epe': [],
+           'tta_all': {t: [] for t in THRS}, 'tta_all_epe': []}
 
     for trial in range(a.trials):
-        rng = random.Random(a.seed + trial)
-        idx = list(range(len(anns)))
-        rng.shuffle(idx)
-        sup_anns = [anns[i] for i in idx[:a.shots]]
-        qry_anns = [anns[i] for i in idx[a.shots:]]
+        if pinned:
+            sup_anns, qry_anns = pinned
+        else:
+            rng = random.Random(a.seed + trial)
+            idx = list(range(len(anns)))
+            rng.shuffle(idx)
+            sup_anns = [anns[i] for i in idx[:a.shots]]
+            qry_anns = [anns[i] for i in idx[a.shots:]]
 
         model.load_state_dict(snapshot)        # start every trial from pristine
         pool = build_support_pool(sup_anns, a.img_dir, gen, data_cfg, preprocess, a.device)
@@ -320,7 +361,8 @@ def main():
         (base_pck, base_epe, n), (all_pck, all_epe, n_all) = \
             evaluate(model, pool, qry_anns, skeleton, a, preprocess)
         l_before, l_after = adapt(model, pool, skeleton, a)
-        (tta_pck, tta_epe, _), _ = evaluate(model, pool, qry_anns, skeleton, a, preprocess)
+        (tta_pck, tta_epe, _), (tta_all_pck, tta_all_epe, _) = \
+            evaluate(model, pool, qry_anns, skeleton, a, preprocess)
         if a.save_adapted and trial == 0:
             # Save the ADAPTER: only the tensors adaptation was allowed to move.
             # In --mode norm that is the normalization affine params, a fraction
@@ -358,9 +400,11 @@ def main():
             agg['base'][t].append(base_pck[t])
             agg['tta'][t].append(tta_pck[t])
             agg['base_all'][t].append(all_pck[t])
+            agg['tta_all'][t].append(tta_all_pck[t])
         agg['base_epe'].append(base_epe)
         agg['tta_epe'].append(tta_epe)
         agg['base_all_epe'].append(all_epe)
+        agg['tta_all_epe'].append(tta_all_epe)
 
     if not agg['base_epe']:
         raise SystemExit('no trial completed')
@@ -372,7 +416,8 @@ def main():
     print('=' * 68)
     print(f'[TTA] category {a.category} | mode={a.mode} steps={a.steps} lr={a.lr} '
           f'shots={a.shots} | mean over {len(agg["base_epe"])} trials')
-    print(f'{"metric":<12}{"no TTA":>14}{"with TTA":>15}{"delta":>18}{"unmasked":>11}')
+    print(f'{"metric":<12}{"no TTA":>14}{"with TTA":>15}{"delta":>18}'
+          f'{"unmasked":>11}{"unmask+TTA":>12}')
     for t in THRS:
         bv, sv = agg['base'][t], agg['tta'][t]
         dv = [s - b for b, s in zip(bv, sv)]        # paired: same support draw
@@ -380,20 +425,25 @@ def main():
               f'{mean(bv):>8.3f}+-{std(bv):<4.3f}'
               f'{mean(sv):>9.3f}+-{std(sv):<4.3f}'
               f'{mean(dv):>+12.3f}+-{std(dv):<4.3f}'
-              f'{mean(agg["base_all"][t]):>11.3f}')
+              f'{mean(agg["base_all"][t]):>11.3f}'
+              f'{mean(agg["tta_all"][t]):>12.3f}')
     bv, sv = agg['base_epe'], agg['tta_epe']
     dv = [s - b for b, s in zip(bv, sv)]
     print(f'{"EPE (px)":<12}'
           f'{mean(bv):>8.2f}+-{std(bv):<4.2f}'
           f'{mean(sv):>9.2f}+-{std(sv):<4.2f}'
           f'{mean(dv):>+12.2f}+-{std(dv):<4.2f}'
-          f'{mean(agg["base_all_epe"]):>11.2f}   (lower is better)')
+          f'{mean(agg["base_all_epe"]):>11.2f}'
+          f'{mean(agg["tta_all_epe"]):>12.2f}   (lower is better)')
     print('delta is PAIRED (same support draw before/after), so its spread is the')
     print('one that matters -- the base/TTA spreads mostly reflect which 5 shots fell out.')
     print('=' * 68)
     print('Scored joints are those visible in the query AND in every support shot,')
     print('matching the training-time evaluator; "unmasked" scores every GT-visible')
     print('joint, including ones the model was never shown and cannot predict.')
+    print('The two unmasked columns are before/after TTA over that wider set. When')
+    print('the support intersection is small they carry far more points than the')
+    print('masked columns do, so read them as the better-powered (if unfair) test.')
     print('Support set is LABELED target-domain data available at test time; only')
     print(f'{a.mode} params moved, {a.steps} steps, weights reset after each trial.')
 

@@ -51,6 +51,7 @@ only numpy, so it runs anywhere.
 """
 import argparse
 import json
+import random
 import shutil
 import sys
 from pathlib import Path
@@ -269,8 +270,13 @@ def cmd_support(a):
         raise SystemExit(f'{a.coco}: {n} annotations, need more than k={a.k}')
 
     chosen, mask = _greedy_overlap(V, a.k)
-    rng = np.random.RandomState(a.seed)
-    rand = rng.choice(n, a.k, replace=False)
+    # Replicate the draw the pipeline ACTUALLY makes -- adapt_character.split and
+    # test_tta.py trial 0 both use random.Random(seed).shuffle over this same
+    # annotation order. A numpy RandomState here would report a gain against a
+    # draw that never happened (it understated platypus by 2 joints).
+    order = list(range(n))
+    random.Random(a.seed).shuffle(order)
+    rand = order[:a.k]
     rand_mask = V[rand].all(0)
 
     J = V.shape[1]

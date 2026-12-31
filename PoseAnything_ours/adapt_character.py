@@ -137,11 +137,17 @@ def main():
 
     if 2 in run:
         print('\n=== 2. measure: with and without TTA ===')
+        # --support-coco pins the evaluator to step 1's split. Without it the
+        # two agree only because both run Random(seed).shuffle, which stops
+        # being true the moment the shots are chosen rather than drawn.
+        pin = ['--support-coco', sup] if Path(sup).exists() else []
+        if not pin:
+            print(f'  note: {sup} absent, test_tta will draw its own support set')
         sh([py, 'test_tta.py', *common,
             '--checkpoint', a.checkpoint, '--coco', a.coco, '--img-dir', a.img_dir,
             '--shots', a.shots, '--trials', a.trials, '--seed', a.seed,
             '--steps', a.tta_steps, '--lr', a.tta_lr, '--mode', a.tta_mode,
-            '--save-adapted', tta_ckpt, '--device', a.device],
+            *pin, '--save-adapted', tta_ckpt, '--device', a.device],
            log=out / 'tta.txt')
         print(f'  -> {out / "tta.txt"}')
 

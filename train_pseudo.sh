@@ -332,16 +332,24 @@ for d in "$LBL_IMGS" "$CHR_IMGS" "$UNLAB"; do
 done
 echo "  $(ls "$IMGDIR" | wc -l) images"
 
-# Every measurement uses --trials 1 --seed 0: the split adapt_character.py
-# wrote, so the support shots are the ones in training and the query images are
-# the ones that are not. Another seed draws a different support set whose
-# queries include images the model trained on.
+# Every measurement reads the split from $SUP, so the support shots are the ones
+# in training and the query images are the ones that are not. --trials 1 --seed 0
+# stays because it is what the pin degrades to when $SUP is a drawn split; any
+# other seed would draw a support set whose queries include trained-on images.
+# Passing $SUP explicitly is what makes a CHOSEN support set safe -- without it
+# test_tta re-draws, and the shots in training come back as queries, which
+# inflates the score and announces nothing.
 # test_tta.py prints the no-TTA and with-TTA columns from one call, so each of
 # these fills a row of the table.
+PIN=""
+if [ -f "$SUP" ]; then PIN="--support-coco $SUP"; else
+  echo "  !! $SUP missing: test_tta will draw its own support set, which is only"
+  echo "     safe if the split was drawn too. Do not trust a CHOSEN split here."
+fi
 measure () {   # measure <checkpoint> <outfile>
   "$PY" test_tta.py --config configs/cartoon/selftrain.py --checkpoint "$1" \
     --coco "$EVAL_COCO" --img-dir "$CHR_IMGS" --category "$CAT" \
-    --shots 5 --trials 1 --seed 0 $TTA | tee "$2" | tail -12
+    --shots 5 --trials 1 --seed 0 $PIN $TTA | tee "$2" | tail -12
 }
 
 # A round takes most of a Kaggle session, so continuing a finished run is the
@@ -410,7 +418,7 @@ for r in $(seq "$FROM_ROUND" "$ROUNDS"); do
     echo "--- a) adapter for round $r ---"
     "$PY" test_tta.py --config configs/cartoon/selftrain.py --checkpoint "$CKPT" \
       --coco "$EVAL_COCO" --img-dir "$CHR_IMGS" --category "$CAT" \
-      --shots 5 --trials 1 --seed 0 $TTA --save-adapted "$ADAPTER" | tail -4
+      --shots 5 --trials 1 --seed 0 $PIN $TTA --save-adapted "$ADAPTER" | tail -4
     TEACH=(--adapter "$ADAPTER")
   else
     echo "--- a) skipped: TEACHER_ADAPTER=0, teaching with the plain model ---"
