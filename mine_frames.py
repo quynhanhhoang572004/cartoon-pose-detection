@@ -183,7 +183,14 @@ def main():
 
             last_small = small
             kept += 1
-            cv2.imwrite(os.path.join(a.outdir, f'{a.prefix}_{kept:05d}.jpg'), img)
+            # Name by the RAW frame index, never by a running count of kept
+            # frames. The count depends on every threshold above it, so it
+            # cannot be turned back into a timestamp -- and a frame whose
+            # timestamp is unknown cannot be rebuilt from the video, which is
+            # the only way this data can be published at all.
+            raw_idx = int(fp.stem.split('_')[-1])
+            cv2.imwrite(os.path.join(a.outdir,
+                                     f'{a.prefix}_f{raw_idx:06d}.jpg'), img)
 
         print(f'[done] kept {kept}')
         print(f'       dropped: {n_blur} blurry, {n_dup} dup, '

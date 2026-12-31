@@ -108,6 +108,16 @@ def main():
     ap.add_argument('--dedup-sim', type=float, default=0.93,
                     help='drop a frame whose CLIP embedding is this close to '
                          'one already kept; 1.0 disables')
+    ap.add_argument('--keep-frames', action='store_true',
+                    help='with --crop: write the WHOLE frame plus a sidecar\n'
+                         'boxes.json of {frame: [{char, bbox, prob, rel_h}]}, '
+                         'instead of the cropped image. The crop is how CLIP '
+                         'decides identity, but a crop is the wrong thing to '
+                         'annotate: its coordinates cannot be reproduced from '
+                         'a video id, and a model trained on full frames with '
+                         'a bbox is not comparable to one scored on tight '
+                         'crops. Keep the frame, keep the box, throw the crop '
+                         'away.')
     ap.add_argument('--crop', action='store_true',
                     help='detect the characters and judge each CROP instead of '
                          'the whole frame, so a frame holding both of them '
@@ -159,6 +169,7 @@ def main():
         raise SystemExit('no .jpg in %s' % ', '.join(a.dir))
     print('[input] %d frames from %d folder(s)' % (len(imgs), len(dirs)))
 
+    frame_boxes = {}
     rej_root = out_root / '_rejected'
     counts = {'nochar': 0, 'ambiguous': 0, 'notbody': 0, 'multi': 0, 'dup': 0}
 
@@ -215,16 +226,16 @@ def main():
             continue
 
         if detector is not None:
-            crops = [(img[y1:y2, x1:x2], '_b%d' % j)
+            crops = [(img[y1:y2, x1:x2], '_b%d' % j, (x1, y1, x2, y2))
                      for j, (x1, y1, x2, y2) in enumerate(boxes_in(img))]
             if not crops:
                 reject(p, 'nobox')
                 continue
         else:
-            crops = [(img, '')]
+            crops = [(img, '', None)]
 
         placed = False
-        for crop, tag in crops:
+        for crop, tag, box in crops:
             if crop.size == 0:
                 continue
             f = embed(crop)
@@ -268,7 +279,14 @@ def main():
             seen[char].append(f)
             dst = out_root / slug(char)
             dst.mkdir(parents=True, exist_ok=True)
-            if detector is not None:
+            if detector is not None and a.keep_frames:
+                H0, W0 = img.shape[:2]
+                x1, y1, x2, y2 = box
+                frame_boxes.setdefault(p.name, []).append(
+                    {'char': char, 'bbox': [int(x1), int(y1), int(x2), int(y2)],
+                     'prob': round(best, 3), 'rel_h': round((y2 - y1) / H0, 3)})
+                shutil.copy2(str(p), str(dst / p.name))
+            elif detector is not None:
                 cv2.imwrite(str(dst / (p.stem + tag + '.jpg')), crop)
             else:
                 shutil.move(str(p), str(dst / p.name))
@@ -278,6 +296,11 @@ def main():
         if detector is None and not placed:
             reject(p, why)
 
+    if a.keep_frames:
+        out_root.mkdir(parents=True, exist_ok=True)
+        import json as _json
+        _json.dump(frame_boxes, open(out_root / 'boxes.json', 'w'), indent=1)
+        print('\n[boxes] %d frames -> %s' % (len(frame_boxes), out_root / 'boxes.json'))
     print()
     print('[done]')
     for c in a.char:
@@ -285,7 +308,12 @@ def main():
     print('  rejected: ' + ', '.join('%d %s' % (v, k) for k, v in counts.items()))
     print('  nothing deleted; see %s' % rej_root)
     if detector is not None:
-        print('  source frames left untouched in %s' % ', '.join(a.dir))
+        if a.keep_frames:
+            print('  frames were COPIED; %s is untouched' % ', '.join(a.dir))
+        else:
+            print('  NOTE: frames were MOVED out of %s, not copied -- the\n'
+                  '        source folder is now empty of everything sorted.'
+                  % ', '.join(a.dir))
 
 
 if __name__ == '__main__':
