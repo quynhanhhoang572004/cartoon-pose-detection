@@ -50,7 +50,9 @@ openai/CLIP, the same dependency mine_frames.py uses). Mode `support` needs
 only numpy, so it runs anywhere.
 """
 import argparse
+import itertools
 import json
+import math
 import random
 import shutil
 import sys
@@ -247,10 +249,39 @@ def cmd_cvat_labels(a):
 # --------------------------------------------------------------------------- #
 #  mode: support                                                               #
 # --------------------------------------------------------------------------- #
+# C(n,k) this large or smaller is searched exhaustively. 29 choose 5 is 119k
+# and takes well under a second, so the bar is set where the wait starts to
+# show rather than where the maths gets hard.
+_EXACT_LIMIT = 5_000_000
+
+
 def _greedy_overlap(V, k):
-    """Pick k rows whose AND keeps as many joints as possible. Greedy, seeded
-    from the most completely annotated shot; exact search is C(n,k) and this
-    matches it on every case tried here."""
+    """Pick k rows whose AND keeps as many joints as possible, breaking ties by
+    how many points the remaining rows then contribute.
+
+    Greedy was wrong here, and not by a rounding error: on the platypus set it
+    returned 10 joints where exactly one of the 118755 combinations reaches 12,
+    and the 12 cover the whole body while the 10 were face and arms only. So
+    search exhaustively whenever the count is affordable and keep greedy only as
+    the fallback for a labelled set too large to enumerate.
+    """
+    n = len(V)
+    if k >= n:
+        return list(range(n)), V.all(0)
+
+    if math.comb(n, k) <= _EXACT_LIMIT:
+        best = None
+        for c in itertools.combinations(range(n), k):
+            cl = list(c)
+            m = V[cl].all(0)
+            rest = [i for i in range(n) if i not in c]
+            # joints first -- a joint absent from the intersection cannot be
+            # scored at all -- then the points the query frames actually yield.
+            key = (int(m.sum()), int((V[rest] & m).sum()))
+            if best is None or key > best[0]:
+                best = (key, cl, m)
+        return best[1], best[2]
+
     best_start = int(V.sum(1).argmax())
     chosen, cur = [best_start], V[best_start].copy()
     while len(chosen) < k:
