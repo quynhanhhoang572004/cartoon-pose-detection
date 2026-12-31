@@ -551,8 +551,13 @@ contracts as $K$ grows, and the joints surviving the intersection are the more
 easily localised central ones, PCK increases with $K$ partly as an artefact of
 the scored set. We therefore report $|\Jset|/J$ alongside every support-size
 sweep, compare methods only at equal $K$, and accompany PCK with AUC and endpoint
-error, which are not subject to this effect. We also report the unmasked metric
-over all query-visible joints, which reflects what a deployed model delivers.
+error, which are not subject to this effect. We also report an unmasked metric
+over all query-visible joints. It is a lower bound rather than a deployment
+figure: it grades the slots outside $\Jset$, which~\eqref{eq:agg} renders
+structurally unpredictable, so its ceiling is $|\Jset|/|\{j: V^q_j{=}1\}|$
+rather than unity. The two metrics therefore bracket the result, and the
+distance between them measures the completeness of the support annotation
+rather than any property of the model.
 
 \paragraph{Paired episodes.}
 Test episodes are generated under a fixed seed, so two models evaluated on the
