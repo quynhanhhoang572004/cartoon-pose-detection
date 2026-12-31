@@ -332,6 +332,12 @@ def main():
     out_images, out_anns = [], []
     iid = aid = 1
     kept = skipped = 0
+    # How many keypoints survived the filter on each frame, kept or not. The
+    # summary line below used to say only "skipped N (low agreement)", which
+    # cannot distinguish "just missed the cut" from "the thresholds are an
+    # order of magnitude off" -- and the fix is different each way. Keeping
+    # the counts costs one int per frame.
+    vis_counts = []
     for fp in frames:
         q_img = cv2.imread(str(fp))
         if q_img is None:
@@ -341,6 +347,7 @@ def main():
         pts_orig, visible, spread = pseudo_for_frame(model, pool, prototypes, q_img,
                                                      preprocess, skeleton, a, rng)
 
+        vis_counts.append(int(visible.sum()))
         if visible.sum() < a.min_visible:
             skipped += 1
             continue
@@ -386,6 +393,29 @@ def main():
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     json.dump(out, open(a.out, 'w'))
     print(f'[done] kept {kept} pseudo-labeled frames, skipped {skipped} (low agreement)')
+    # Always name the thresholds that produced that number. A run is compared
+    # against another run far more often than it is read on its own, and
+    # "kept 0" is uninterpretable without them.
+    print(f'       filter: eps {a.eps} ({a.eps * 256:.1f}px of 256)  '
+          f'min-visible {a.min_visible}  '
+          f'embedding {"on, thresh %s" % a.emb_thresh if a.use_embedding else "off"}  '
+          f'{a.n_subsets} subsets of {a.shots} shots')
+    if vis_counts:
+        vc = sorted(vis_counts)
+        print('       agreed keypoints per frame: max %d  median %d  '
+              'mean %.1f  (need %d)'
+              % (vc[-1], vc[len(vc) // 2], sum(vc) / len(vc), a.min_visible))
+        if kept == 0:
+            # The two causes need opposite fixes, so say which one this is.
+            near = sum(c >= a.min_visible - 2 for c in vc)
+            print('       nothing kept. %d frame(s) came within 2 keypoints of '
+                  'the cut.' % near)
+            print('       -> %s' % ('lower --min-visible, or raise --eps a '
+                                    'little' if near else
+                                    'the thresholds are far off, not marginal: '
+                                    'raise --eps substantially, or drop '
+                                    '--use-embedding to see which tier is '
+                                    'rejecting'))
     print(f'       -> {a.out}')
 
 
