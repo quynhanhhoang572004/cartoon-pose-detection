@@ -38,7 +38,7 @@
     \draw[ar] (f2) -- (t1);
     \draw[ar] (f3) -- (t1);
 
-    \node[test, right=10mm of t1] (t2) {$1-\langle g_j,\pi_j\rangle<\tau$};
+    \node[test, right=10mm of t1] (t2) {$1-\langle q_j,\pi_j\rangle<\tau$};
     \draw[ar] (t1) -- (t2);
 
     \node[box, right=10mm of t2] (out) {retain if\\$\sum_j\tilde{v}_j\ge m$};
@@ -47,7 +47,7 @@
     \node[above=1mm of t1, font=\scriptsize] {dispersion};
     \node[above=1mm of t2, font=\scriptsize] {prototype match};
     \node[font=\scriptsize, align=center, below=2mm of f3]
-      {independent draws from $\mathcal{D}_{\mathrm{L}}$};
+      {independent draws from $\mathcal{S}$};
   \end{tikzpicture}}
   \caption{Pseudo-label selection. The first test is geometric: it rejects a
   joint whose estimated position depends on which shots conditioned the model.

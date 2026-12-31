@@ -88,13 +88,13 @@ $\Sset$. Two consequences organise the remainder of this section. First, a
 previously unseen character is specified by annotating a handful of images, not
 by retraining. Second---and this is the property the proposed method
 exploits---the same query can be estimated many times under different support
-sets drawn from the same pool, so the model can be interrogated about its own
+subsets of one support set, so the model can be interrogated about its own
 uncertainty without any additional labels.
 
 We consider a model trained on a set of source characters $\Cs$ and deployed on a
 target character $c_t\notin\Cs$. At adaptation time the source training data are
 assumed inaccessible, as is standard in source-free domain adaptation. Available
-for the target are a small labelled pool $\Dl$ of order ten images, from which a
+for the target are a small labelled pool $\Dl$ of a few dozen images, from which a
 fixed support set $\Sset\subset\Dl$ is drawn and the remainder
 $\Qset=\Dl\setminus\Sset$ is held out for evaluation, and a pool $\Uset$ of
 unlabelled frames mined automatically from footage of the same character.
@@ -135,9 +135,14 @@ Gaussian target $H_{k,j}$ rendered at that keypoint:
   t_{k,j}=\frac{1}{e_{k,j}+\epsilon}\sum_{u}H_{k,j}(u)\,F_k(u).
 \end{equation}
 %
-The normalising mass $e_{k,j}$ vanishes precisely when joint $j$ is unannotated
-or occluded in shot $k$, so it serves additionally as a per-shot visibility
-indicator $v_{k,j}=\ind[e_{k,j}>0]$, a fact used in Section~\ref{sec:agg}. The
+The normalising mass $e_{k,j}$ vanishes precisely when joint $j$ carries no
+annotation in shot $k$, so it serves additionally as a per-shot visibility
+indicator $v_{k,j}=\ind[e_{k,j}>0]$, a fact used in Section~\ref{sec:agg}. A
+joint that is annotated at an estimated position while hidden behind the body
+counts as visible here and contributes a token; only an absent annotation does
+not. The distinction is consequential for annotation practice, since the scored
+set of Section~\ref{sec:protocol} is an intersection over shots and contracts
+quickly when occluded joints are left unmarked. The
 $K$ per-shot tokens of a joint are aggregated into a single keypoint query,
 masked by the episode-wide visibility $m_j=\prod_k v_{k,j}$, and linearly
 projected,
@@ -211,7 +216,7 @@ miscalibrated under domain shift.
 We observe that category-agnostic estimation admits a consistency criterion
 unavailable to category-specific models. Because the support set is an
 \emph{input} rather than a property of the weights, a single query frame may be
-estimated under several support sets drawn from the same labelled pool. Each draw
+estimated under several subsets of the same labelled support shots. Each draw
 conditions the model differently while leaving the quantity being estimated
 unchanged. The dispersion of the resulting predictions is therefore an estimate
 of the model's epistemic uncertainty about that frame, obtained at the cost of
@@ -222,14 +227,21 @@ additional forward passes and no additional annotation.
 \subsubsection{Dispersion across support draws}
 \label{sec:filter-tier1}
 
-Given an unlabelled frame $x\in\Uset$, we draw $N$ support subsets
-$\Sset^{(1)},\dots,\Sset^{(N)}\subset\Dl$, each of size $K$, and estimate the
-pose under each. With $p^{(n)}=\Model(\Sset^{(n)},x,\Gr)$ and $\bar{p}$ their
-mean,
+Given an unlabelled frame $x\in\Uset$, we draw $N_{\mathrm{d}}$ support subsets
+$\Sset^{(1)},\dots,\Sset^{(N_{\mathrm{d}})}\subset\Sset$, each of size
+$k_{\mathrm{d}}<K$, and estimate the pose under each. The subsets are drawn from
+the support set and not from $\Dl$, since $\Dl$ contains the held-out
+$\Qset$ and conditioning the teacher on those frames would void the evaluation
+of Section~\ref{sec:holdout}. The inequality $k_{\mathrm{d}}<K$ is likewise
+necessary rather than conventional: aggregation~\eqref{eq:agg} is
+permutation-invariant, so subsets of the full size differ only in order, every
+prediction coincides, and the dispersion below is identically zero --- a filter
+that retains everything while reporting complete coverage. With
+$p^{(n)}=\Model(\Sset^{(n)},x,\Gr)$ and $\bar{p}$ their mean,
 %
 \begin{equation}
   \label{eq:dispersion}
-  d_j=\max_{n\le N}\bigl\|p^{(n)}_j-\bar{p}_j\bigr\|_2,
+  d_j=\max_{n\le N_{\mathrm{d}}}\bigl\|p^{(n)}_j-\bar{p}_j\bigr\|_2,
   \qquad
   \hat{v}_j=\ind\bigl[d_j<\varepsilon R\bigr].
 \end{equation}
@@ -249,23 +261,23 @@ Dispersion detects instability but not systematic error. If the model
 consistently places a given joint on the wrong body part, every support draw
 agrees and~\eqref{eq:dispersion} retains the point. We therefore add a semantic
 test in the feature space of the encoder. Keypoint prototypes are computed once
-per character by averaging the pooled tokens~\eqref{eq:pool} over the labelled
-pool, restricted to shots in which the joint is visible,
+per character by averaging the pooled tokens~\eqref{eq:pool} over the support
+set, restricted to shots in which the joint is visible,
 %
 \begin{equation}
   \label{eq:proto}
   \pi_j=\normalize\!\left(
-    \frac{\sum_{i\in\Dl}v_{i,j}\,t_{i,j}}{\sum_{i\in\Dl}v_{i,j}+\epsilon}
-  \right),
+    \frac{\sum_{i\in\Sset}v_{i,j}\,t_{i,j}}{\sum_{i\in\Sset}v_{i,j}+\epsilon}
+  \right).
 \end{equation}
 %
 The query feature is sampled bilinearly at the estimated location, giving
-$g_j=\normalize(F_q\langle\bar{p}_j\rangle)$, and the joint survives only if it
+$q_j=\normalize(F_q\langle\bar{p}_j\rangle)$, and the joint survives only if it
 passes both tests,
 %
 \begin{equation}
   \label{eq:tier2}
-  \tilde{v}_j=\hat{v}_j\cdot\ind\bigl[\,1-\langle g_j,\pi_j\rangle<\tau\,\bigr],
+  \tilde{v}_j=\hat{v}_j\cdot\ind\bigl[\,1-\langle q_j,\pi_j\rangle<\tau\,\bigr],
 \end{equation}
 %
 and the frame is emitted as a training sample only if
@@ -306,8 +318,8 @@ parameter to tune first. Table~\ref{tab:operating} lists the resulting values.
     \toprule
     Symbol & Quantity & Value \\
     \midrule
-    $N$           & support draws per frame                       & 3 \\
-    $K$           & shots per draw                                & 5 \\
+    $N_{\mathrm{d}}$ & support draws per frame                    & 3 \\
+    $k_{\mathrm{d}}$ & shots per draw, of the $K=5$ available      & 3 \\
     $\varepsilon$ & dispersion radius, as a fraction of $R$        & 0.05 \\
     $\tau$        & maximum cosine distance to the prototype       & 0.35 \\
     $m$           & minimum retained joints per frame              & 4 \\
@@ -398,7 +410,7 @@ should not persist once a better teacher is available.
     \Require source-trained $M_0$; labelled pool $\Dl$; unlabelled frames
       $\Uset$; cap schedule $c_{1..R}$
     \State split $\Dl$ into support $\Sset$ and held-out $\Qset$; \textbf{record} the split
-    \State compute prototypes $\pi$ from $\Dl$ by~\eqref{eq:proto}
+    \State compute prototypes $\pi$ from $\Sset$ by~\eqref{eq:proto}
     \For{$r=1$ \textbf{to} $R$}
       \ForAll{$x\in\Uset$}
         \State localise by a coarse pass, then evaluate
