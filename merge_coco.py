@@ -22,6 +22,8 @@ CANONICAL = {
     "tom": 1, "jerry": 2,
     "bugs_bunny": 3, "pink_panther": 4, "sylvester": 5, "mickey_mouse": 6, "mickey": 6,
     "goofy": 7, "minnie": 8,
+    "platypus": 9, "crocodile": 10, "wolf": 11,
+    "gumball": 13,
 }
 
 

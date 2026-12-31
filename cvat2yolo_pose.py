@@ -40,6 +40,15 @@ CHARACTER_TO_CLASS = {
     "tom": 0, "jerry": 1,
     "bugs_bunny": 2, "pink_panther": 3, "sylvester": 4, "mickey_mouse": 5,
     "goofy": 6, "minnie": 7,
+    # ZooBit "The Great Escape" (3D CGI quadrupeds): same 21-point
+    # skeleton, with ear_* left unlabelled and hand_*/foot_* used for
+    # the front/hind paws.
+    "platypus": 8, "crocodile": 9, "wolf": 10,
+    # The Amazing World of Gumball (2D biped). Only gumball himself was
+    # separable: the show's huge background cast lands in whatever main
+    # character scores highest, so the rest needed a manual pass and
+    # were dropped. Ids 11, 13-16 stay free for them.
+    "gumball": 12,
 }
 # names list ordered by id (index == class id)
 NAMES = [c for c, _ in sorted(CHARACTER_TO_CLASS.items(), key=lambda kv: kv[1])]
@@ -50,14 +59,21 @@ NAMES = [c for c, _ in sorted(CHARACTER_TO_CLASS.items(), key=lambda kv: kv[1])]
 SKELETON_LABEL = "character_with_ears"
 
 
-def character_of(filename):
-    """Map 'bugs_bunny_v2_00101.jpg' -> 'bugs_bunny' via longest prefix match."""
+def character_of(filename, fallback=None):
+    """Map 'bugs_bunny_v2_00101.jpg' -> 'bugs_bunny' via longest prefix match.
+
+    Frames mined from a video are named after the video, not the character
+    ('zoobit_ep1_f000002.jpg'), so the prefix match finds nothing. `fallback`
+    is --character: one value for the whole export, which is what a CVAT task
+    of a single character is. A skeleton that names a character still wins
+    over both, so a two-character frame is still annotatable.
+    """
     stem = Path(filename).name
     best = None
     for char in CHARACTER_TO_CLASS:
         if stem.startswith(char + "_") and (best is None or len(char) > len(best)):
             best = char
-    return best
+    return best or fallback
 
 
 def parse_skeleton(skeleton_elem, W, H):
@@ -112,7 +128,8 @@ def bbox_from_kpts(flat, pad=0.2, min_size=0.03):
     return xc, yc, bw, bh
 
 
-def convert(xml_path, images_zip, output_dir, train_ratio=0.8, pad=0.2, seed=0):
+def convert(xml_path, images_zip, output_dir, train_ratio=0.8, pad=0.2, seed=0,
+            fallback=None):
     random.seed(seed)
     root = ET.parse(xml_path).getroot()
     out = Path(output_dir)
@@ -137,7 +154,7 @@ def convert(xml_path, images_zip, output_dir, train_ratio=0.8, pad=0.2, seed=0):
 
         # Which character does the FILE belong to. Only used as a fallback and
         # to choose the train/val split, so one value per image is enough.
-        char = character_of(fname)
+        char = character_of(fname, fallback)
 
         label_lines = []
         for sk in skeletons:
@@ -261,6 +278,11 @@ if __name__ == "__main__":
     ap.add_argument("--train-ratio", type=float, default=0.8)
     ap.add_argument("--pad", type=float, default=0.2)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--character", default=None,
+                    help="which character this export is, for frames whose "
+                         "filename has no character prefix (anything mined "
+                         "from a video). A skeleton that names a character "
+                         "still overrides it.")
     a = ap.parse_args()
-    convert(a.xml, a.zip, a.out, a.train_ratio, a.pad, a.seed)
+    convert(a.xml, a.zip, a.out, a.train_ratio, a.pad, a.seed, a.character)
     print("\nDone.")
