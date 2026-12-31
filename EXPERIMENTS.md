@@ -790,19 +790,86 @@ self-training. **Never compare a number across the two blocks.**
 
 Frozen split, `--trials 1 --seed 0`:
 
-| Experiment | Goofy | Mickey | Minnie | Notes |
-|---|---|---|---|---|
-| Base PCK@0.05 | 0.435 | 0.416 | 0.352 | |
-| Base + adapter | 0.520 | 0.492 | 0.467 | |
-| Self-trained | 0.583 | **0.556** | **0.599** | 1 round Goofy/Mickey, 2 for Minnie |
-| Self-trained + adapter | 0.583 | 0.553 | 0.674 | the adapter stops paying once self-trained — except Minnie, see below |
-| **Self-training delta** | **+0.148** | **+0.140** | **+0.247** | the paper's headline number |
-| Base PCK@0.2 | | 0.819 | 0.835 | |
-| Self-trained PCK@0.2 | | 0.899 | 0.982 | |
-| Base EPE (px) | | 101.2 | 103.9 | |
-| Self-trained EPE (px) | | 71.8 | 44.7 | |
-| Joints scored (of 21) | 7 | 16 | 13 | the seed-0 draw, NOT the 10-trial mean |
-| Unlabelled pool size | 614 | 91 | 91 | |
+| Experiment | Goofy | Mickey | Minnie | platypus | Notes |
+|---|---|---|---|---|---|
+| Base PCK@0.05 | 0.435 | 0.416 | 0.352 | 0.087 | |
+| Base + adapter | 0.520 | 0.492 | 0.467 | 0.478 | |
+| Self-trained | 0.583 | **0.556** | **0.599** | 0.565 | 1 round Goofy/Mickey/platypus, 2 for Minnie |
+| Self-trained + adapter | 0.583 | 0.553 | 0.674 | 0.565 | the adapter stops paying once self-trained — except Minnie, see below |
+| **Self-training delta** | **+0.148** | **+0.140** | **+0.247** | **+0.478** | the paper's headline number; platypus NOT reportable, see below |
+| Base PCK@0.2 | | 0.819 | 0.835 | 0.696 | |
+| Self-trained PCK@0.2 | | 0.899 | 0.982 | 0.913 | |
+| Base EPE (px) | | 101.2 | 103.9 | 95.2 | |
+| Self-trained EPE (px) | | 71.8 | 44.7 | 42.4 | |
+| Joints scored (of 21) | 7 | 16 | 13 | **1** | the seed-0 draw, NOT the 10-trial mean |
+| Unlabelled pool size | 614 | 91 | 91 | 90 | |
+
+### Done, 2026-12-31 — platypus round 1: the effect replicates, the measurement does not
+
+**The fourth character, and the first from 3D CGI.** ZooBit's platypus, category
+9, 29 labelled images, 90-frame unlabelled pool, base checkpoint `self-train-r4`.
+
+| | PCK@0.05 | @0.1 | @0.2 | EPE | LOO support loss |
+|---|---|---|---|---|---|
+| r0 (base) | 0.087 | 0.435 | 0.696 | 95.2 | 0.9385 |
+| r0 + TTA | 0.478 | 0.826 | 0.913 | 43.2 | 0.2092 |
+| **r1** | **0.565** | 0.696 | 0.913 | 42.4 | 0.2396 |
+| r1 + TTA | 0.565 | 0.826 | 0.957 | 35.4 | 0.1341 |
+
+Two things replicate exactly. **Self-training beats the adapter outright**
+(0.565 against 0.478) even though the adapter was the teacher that produced its
+labels. And **TTA stops paying once self-trained** — +0.000 at @0.05, the Goofy
+and Mickey signature, and the inverse of Minnie, whose fine precision kept
+improving. The label-free LOO support loss agrees: 0.9385 → 0.2396 without TTA.
+
+**But the masked PCK here is one keypoint, so none of it is reportable.** The
+seed-0 draw left `1/21 joints visible in all 5 shots`, n=23. Every figure in
+the table is a multiple of 1/23 = 0.0435, so 0.087 → 0.565 is literally
+*2 correct points → 13 correct points on a single joint type*. The direction is
+unmistakable; the third decimal is noise, and the 0.478 → 0.565 gap is 2 points
+and must not be quoted. Mickey already showed PCK@0.05 tracking the scored-joint
+count almost linearly (4 joints → 0.076); platypus at 1 joint sits below
+Mickey's worst draw, so **base 0.087 is not evidence about the character** — it
+is the floor of the scored-joint axis.
+
+The unmasked column confirms there is no broad measurement: 267 points, @0.2
+goes 0.401 → 0.412 and EPE 170.1 → 169.4, both flat. Not a contradiction —
+`head.py` zeroes the embedding of a support keypoint that is invisible, so the
+20 slots absent from the 5-way AND were never shown and cannot have improved.
+It does mean no claim about platypus pose estimation follows from r1.
+
+**Re-annotation is NOT the cheap fix, and the per-joint table says why.** Both
+ears are genuinely dead (`ear_left` 0/29, `ear_right` 1/29 — ZooBit's platypus
+has no visible ears) and should leave the skeleton, but dropping them changes
+nothing: the problem is that *every* joint is missing 30–60% of the time
+(`shoulder_right` 0.52, `knee_right` 0.24), and the fifth power of those rates
+is what the AND computes. Dropping the nine rarest joints moves the expected
+5-shot intersection only from 3.19 to 3.12. Completing the labels means
+*placing* 232 points as occluded, which is an hour of CVAT work.
+
+**Re-picking the support set is the cheap fix, and it is enough.** On the
+existing 29 labels, `select_to_annotate.py support` reaches an intersection of
+**10/21 against the draw's 1/21**, which raises n from 23 to **162** and leaves
+no query scoring nothing. Step size falls 0.0435 → 0.0062, and 10/21 is already
+inside the band Minnie (13) and Goofy (7) were reported from.
+
+| support set | intersection | n | zero-scoring queries |
+|---|---|---|---|
+| `random.Random(0)` draw, as run | 1/21 | 23 | 1/24 |
+| greedy max-overlap | 10/21 | 162 | 0/24 |
+
+**Round 2 is not the next step.** Minnie's r1 → r2 was worth +0.053; on n=23
+that is 1.2 scored points, indistinguishable from noise, so the round cannot be
+read even if it works. And changing the support set invalidates r1 anyway —
+the shots are in the training json and are the pseudo-label teacher's pool — so
+a round trained on this split is work thrown away. Order: re-pick the support
+set, re-run the character end to end, then take two rounds.
+
+**Bug found while checking this.** `cmd_support` draws its comparison baseline
+with `np.random.RandomState(seed).choice`, while `adapt_character.split` uses
+`random.Random(seed).shuffle`. Two different generators, so the "random draw
+(seed 0)" it prints is a draw that never happened — it reported 3/21 where the
+pipeline actually used 1/21, understating the gain as +7 instead of +9.
 
 ### Done, 2026-12-13 — Minnie, and the third replication
 
