@@ -458,6 +458,17 @@ if leak:
 print('  [holdout] verified: none of the %d query frames are in training' % len(query))
 PYCHECK
 
+  # And: can every category actually form an episode? The loader drops an
+  # annotation with no bbox, a degenerate bbox, no keypoints, or -- the one
+  # that reads as a data problem and is really a path problem -- an image that
+  # is not under img_prefix, all four in silence. It then dies in
+  # random.sample() with "Sample larger than population", which names neither
+  # the category nor the reason and is three steps from the cause. A round
+  # where the filter kept 0 pseudo-labels fails exactly here, blaming the
+  # dataset loader for a decision made back in step (b).
+  "$PY" "$ROOT/check_episodes.py" --coco "$MERGED" --img-dir "$IMGDIR" \
+    --cats $(echo "$IDS" | tr -d '[]' | tr ',' ' ') --num-shots 5
+
   # d) train on from the previous round's weights (CUMULATIVE=1, the default)
   #    or restart from the base each round (CUMULATIVE=0).
   #
