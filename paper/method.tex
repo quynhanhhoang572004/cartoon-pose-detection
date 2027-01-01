@@ -53,16 +53,13 @@ only the pseudo-labels they agree on (Section~\ref{sec:filter}); an adaptation
 that fits only the scale and shift of each normalisation layer, $0.08\%$ of the
 weights, to the few labelled shots (Section~\ref{sec:adapter}); and the
 cumulative self-training procedure that closes the loop
-(Section~\ref{sec:selftrain}). The last two do not stack. Which one applies
-depends on what the target character comes with: the adapter when the $K$
-labelled shots are all there is, self-training when unlabelled footage exists
-as well. On three of the four characters we evaluate, adapting a model that has
-already been self-trained adds nothing, so at inference the second replaces the
-first rather than building on it --- though the first remains inside the second,
-as the teacher that labels each round. Design choices concerning the support
-aggregation operator
-and an auxiliary embedding objective are described
-in Sections~\ref{sec:agg} and~\ref{sec:supcon}, and the evaluation protocol,
+(Section~\ref{sec:selftrain}). The last two are alternatives rather than
+additions: the adapter when the $K$ labelled shots are all the target offers,
+self-training when unlabelled footage exists as well. Once self-training has
+run, the adapter no longer improves the result at inference, and we report the
+unadapted model; Section~\ref{sec:analysis} examines why. Design choices concerning the support
+aggregation operator and an auxiliary embedding objective are described in
+Sections~\ref{sec:agg} and~\ref{sec:supcon}, and the evaluation protocol,
 whose subtleties are specific to category-agnostic estimation, in
 Section~\ref{sec:protocol}.
 
