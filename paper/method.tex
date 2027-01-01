@@ -46,13 +46,18 @@
 
 We first formalise the setting and fix notation (Section~\ref{sec:setting}),
 then summarise the graph-transformer category-agnostic pose estimator we build
-upon (Section~\ref{sec:prelim}). The three components of the proposed framework
+upon (Section~\ref{sec:prelim}). Three components of the proposed framework
 follow: a consistency criterion that converts the support set from a
 conditioning input into an uncertainty estimate and thereby selects reliable
 pseudo-labels (Section~\ref{sec:filter}); a parameter-efficient adaptation of
 the normalisation statistics from the few labelled shots
 (Section~\ref{sec:adapter}); and the cumulative self-training procedure that
-closes the loop (Section~\ref{sec:selftrain}). Design choices concerning the
+closes the loop (Section~\ref{sec:selftrain}). The latter two are not additive,
+and we present them as two deployment regimes rather than two increments. The
+adapter is what is available when the only target data are the $K$ labelled
+shots; self-training applies when unlabelled footage of the character exists as
+well, and it supersedes the adapter rather than compounding with it. Design
+choices concerning the
 support aggregation operator and an auxiliary embedding objective are described
 in Sections~\ref{sec:agg} and~\ref{sec:supcon}, and the evaluation protocol,
 whose subtleties are specific to category-agnostic estimation, in
@@ -63,19 +68,21 @@ Section~\ref{sec:protocol}.
 \label{sec:setting}
 
 Let a \emph{character} denote a visual category whose instances share a fixed
-keypoint layout of $J=21$ semantic joints and a skeleton
-$\Gr=(\mathcal{V},\mathcal{E})$. A category-agnostic pose estimator (CAPE)
+keypoint layout of $J=21$ semantic joints and a skeleton $\Gr$, a fixed set of
+edges over those joints. A category-agnostic pose estimator (CAPE)
 operates on \emph{episodes}. An episode consists of a support set
 %
 \begin{equation}
   \label{eq:episode}
   \Sset=\bigl\{(I_k,P_k,V_k)\bigr\}_{k=1}^{K},
-  \qquad P_k\in\mathbb{R}^{J\times 2},\quad V_k\in\{0,1\}^{J},
+  \qquad P_k\in[0,1]^{J\times 2},\quad V_k\in\{0,1\}^{J},
 \end{equation}
 %
 of $K$ annotated images with keypoint coordinates $P_k$ and visibility flags
 $V_k$, together with an unannotated query image $I_q$. All images are cropped to
-the character and padded to a square of side $R=256$. The estimator is a map
+the character and padded to a square of side $R=256$, and every coordinate in
+this paper is expressed in the normalised frame of that square, so that support
+and predicted coordinates are directly comparable. The estimator is a map
 %
 \begin{equation}
   \label{eq:cape}
@@ -372,10 +379,25 @@ of approximately $0.2$~MB and composed with the shared weights at inference.
 
 Two observations support the choice of subset. Extending the trainable set to the
 keypoint head diverges at $K=5$, the support loss falling while held-out accuracy
-collapses. More importantly, the gain from~\eqref{eq:adapt} scales with the
-domain gap: it is approximately zero for characters present in $\Cs$ and
-substantial for unseen ones. This asymmetry distinguishes adaptation from the
-compensation of under-training, which would improve both.
+collapses. More importantly, the gain from~\eqref{eq:adapt} is governed by how much of the
+target character the model does not already represent: it is approximately zero
+for characters present in $\Cs$ and substantial for unseen ones. This asymmetry
+distinguishes adaptation from the compensation of under-training, which would
+improve both.
+
+The dependence is not monotone in the width of the gap, and the exception is
+informative rather than awkward. On the most distant character we evaluate, the
+gain before any self-training is the \emph{smallest} of the four, because twenty
+steps on five shots cannot bridge a gap of that width; it is largest one
+self-training round later, once the weights have been moved into a region where
+those same five shots are informative; and it is zero after the second round,
+the character having been learnt. Read together with the near-zero gain on
+$\Cs$, this traces a single quantity --- what the model has yet to learn about
+the character --- rather than two competing effects. On three of the four
+characters evaluated the gain has vanished by the end of self-training, which is
+why the self-trained figures we report are those of the unadapted model. The
+adapter continues to serve as the teacher that labels the first round; it simply
+no longer contributes at inference once self-training has run.
 
 % ---------------------------------------------------------------------
 \subsection{Cumulative self-training}
