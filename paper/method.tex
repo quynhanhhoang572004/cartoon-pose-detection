@@ -47,9 +47,10 @@
 We first formalise the setting and fix notation (Section~\ref{sec:setting}),
 then summarise the graph-transformer category-agnostic pose estimator we build
 upon (Section~\ref{sec:prelim}). Three components of the proposed framework
-follow: a consistency criterion that converts the support set from a
-conditioning input into an uncertainty estimate and thereby selects reliable
-pseudo-labels (Section~\ref{sec:filter}); a parameter-efficient adaptation of
+follow: a consistency criterion that measures uncertainty by the disagreement
+between predictions made under different subsets of the support shots, and
+admits only the pseudo-labels they agree on (Section~\ref{sec:filter}); a
+parameter-efficient adaptation of
 the normalisation statistics from the few labelled shots
 (Section~\ref{sec:adapter}); and the cumulative self-training procedure that
 closes the loop (Section~\ref{sec:selftrain}). The latter two are not additive,
@@ -57,8 +58,8 @@ and we present them as two deployment regimes rather than two increments. The
 adapter is what is available when the only target data are the $K$ labelled
 shots; self-training applies when unlabelled footage of the character exists as
 well, and it supersedes the adapter rather than compounding with it. Design
-choices concerning the
-support aggregation operator and an auxiliary embedding objective are described
+choices concerning the support aggregation operator and an auxiliary embedding
+objective are described
 in Sections~\ref{sec:agg} and~\ref{sec:supcon}, and the evaluation protocol,
 whose subtleties are specific to category-agnostic estimation, in
 Section~\ref{sec:protocol}.
@@ -379,8 +380,9 @@ of approximately $0.2$~MB and composed with the shared weights at inference.
 
 Two observations support the choice of subset. Extending the trainable set to the
 keypoint head diverges at $K=5$, the support loss falling while held-out accuracy
-collapses. More importantly, the gain from~\eqref{eq:adapt} is governed by how much of the
-target character the model does not already represent: it is approximately zero
+collapses. More importantly, the gain from~\eqref{eq:adapt} is governed by how
+much of the target character the model does not already represent: it is
+approximately zero
 for characters present in $\Cs$ and substantial for unseen ones. This asymmetry
 distinguishes adaptation from the compensation of under-training, which would
 improve both.
