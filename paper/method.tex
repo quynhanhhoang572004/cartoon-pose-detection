@@ -47,17 +47,17 @@
 We first formalise the setting and fix notation (Section~\ref{sec:setting}),
 then summarise the graph-transformer category-agnostic pose estimator we build
 upon (Section~\ref{sec:prelim}). Three components of the proposed framework
-follow: a consistency criterion that measures uncertainty by the disagreement
-between predictions made under different subsets of the support shots, and
-admits only the pseudo-labels they agree on (Section~\ref{sec:filter}); a
-parameter-efficient adaptation of
-the normalisation statistics from the few labelled shots
+follow: a consistency criterion that keeps a pseudo-label only where
+predictions made from different subsets of the support shots agree on it
+(Section~\ref{sec:filter}); an adaptation that fits only the scale and shift of
+each normalisation layer, $0.08\%$ of the weights, to the few labelled shots
 (Section~\ref{sec:adapter}); and the cumulative self-training procedure that
-closes the loop (Section~\ref{sec:selftrain}). The latter two are not additive,
-and we present them as two deployment regimes rather than two increments. The
-adapter is what is available when the only target data are the $K$ labelled
-shots; self-training applies when unlabelled footage of the character exists as
-well, and it supersedes the adapter rather than compounding with it. Design
+closes the loop (Section~\ref{sec:selftrain}). The last two do not stack. Which
+one applies depends on what the target character comes with: the adapter when
+the $K$ labelled shots are all there is, self-training when unlabelled footage
+exists as well. On three of the four characters we evaluate, adapting a model
+that has already been self-trained adds nothing, so the second replaces the
+first rather than building on it. Design
 choices concerning the support aggregation operator and an auxiliary embedding
 objective are described
 in Sections~\ref{sec:agg} and~\ref{sec:supcon}, and the evaluation protocol,
