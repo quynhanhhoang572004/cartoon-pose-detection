@@ -792,19 +792,81 @@ Frozen split, `--trials 1 --seed 0`:
 
 | Experiment | Goofy | Mickey | Minnie | platypus | Notes |
 |---|---|---|---|---|---|
-| Base PCK@0.05 | 0.435 | 0.416 | 0.352 | 0.087 | |
-| Base + adapter | 0.520 | 0.492 | 0.467 | 0.478 | |
-| Self-trained | 0.583 | **0.556** | **0.599** | 0.565 | 1 round Goofy/Mickey/platypus, 2 for Minnie |
-| Self-trained + adapter | 0.583 | 0.553 | 0.674 | 0.565 | the adapter stops paying once self-trained — except Minnie, see below |
-| **Self-training delta** | **+0.148** | **+0.140** | **+0.247** | **+0.478** | the paper's headline number; platypus NOT reportable, see below |
-| Base PCK@0.2 | | 0.819 | 0.835 | 0.696 | |
-| Self-trained PCK@0.2 | | 0.899 | 0.982 | 0.913 | |
-| Base EPE (px) | | 101.2 | 103.9 | 95.2 | |
-| Self-trained EPE (px) | | 71.8 | 44.7 | 42.4 | |
-| Joints scored (of 21) | 7 | 16 | 13 | **1** | the seed-0 draw, NOT the 10-trial mean |
+| Base PCK@0.05 | 0.435 | 0.416 | 0.352 | 0.261 | |
+| Base + adapter | 0.520 | 0.492 | 0.467 | 0.307 | |
+| Self-trained | 0.583 | **0.556** | **0.599** | **0.444** | 1 round Goofy/Mickey, 2 for Minnie/platypus |
+| Self-trained + adapter | 0.583 | 0.553 | 0.674 | 0.444 | the adapter stops paying once self-trained — except Minnie, see below |
+| **Self-training delta** | **+0.148** | **+0.140** | **+0.247** | **+0.183** | the paper's headline number |
+| Base PCK@0.2 | | 0.819 | 0.835 | 0.712 | |
+| Self-trained PCK@0.2 | | 0.899 | 0.982 | 0.830 | |
+| Base EPE (px) | | 101.2 | 103.9 | 82.3 | |
+| Self-trained EPE (px) | | 71.8 | 44.7 | 68.3 | |
+| Joints scored (of 21) | 7 | 16 | 13 | 12 | seed-0 draw for the first three; platypus is the chosen set |
 | Unlabelled pool size | 614 | 91 | 91 | 90 | |
 
-### Done, 2026-12-31 — platypus round 1: the effect replicates, the measurement does not
+### Done, 2027-01-01 — platypus re-measured on the chosen split, two rounds
+
+Everything below supersedes the 2026-12-31 entry, which was measured on a
+support draw scoring one joint. Same character, same checkpoints, same
+pipeline; only the support set changed, from the random draw to the exhaustive
+optimum. n rises from 23 to 153 masked and 245 unmasked, and every figure here
+lands exactly on those two grids, so the rounds are comparable to each other.
+
+| | PCK@0.05 | @0.1 | @0.2 | EPE | unmasked@0.05 |
+|---|---|---|---|---|---|
+| r0 (base) | 0.261 | 0.516 | 0.712 | 82.3 | 0.171 |
+| r0 + TTA | 0.307 | 0.510 | 0.693 | 89.2 | 0.200 |
+| r1 | 0.392 | 0.588 | 0.824 | 69.8 | 0.253 |
+| r1 + TTA | 0.477 | 0.667 | 0.895 | 51.4 | 0.310 |
+| **r2** | **0.444** | 0.634 | 0.830 | 68.3 | 0.286 |
+| r2 + TTA | 0.444 | 0.634 | 0.824 | 66.9 | 0.282 |
+
+**Self-training: +0.131 then +0.052, total +0.183.** Goofy over two rounds is
++0.184. Two characters from different source media — hand-drawn 2D and 3D CGI —
+arriving within one scored point of the same total gain is the strongest
+replication in this file, and it is a coincidence worth stating as such rather
+than as a law.
+
+**The 2026-12-31 reading was wrong in all three headline numbers**, and every
+error was in the flattering direction: base 0.087 against 0.261 in truth,
+self-training +0.478 against +0.183, TTA on the base +0.391 against +0.046.
+A single scored joint is not a small sample, it is a different measurement.
+
+**TTA fades as self-training closes the gap, and the curve is non-monotone.**
+
+| | TTA delta @0.05 | @0.1 | @0.2 |
+|---|---|---|---|
+| r0 | +0.046 | −0.006 | −0.019 |
+| r1 | **+0.085** | +0.079 | +0.071 |
+| r2 | +0.000 | +0.000 | −0.006 |
+
+This resolves the question the earlier entry left open. At r0 the domain gap is
+too wide for twenty steps on five shots to bridge, so TTA does nothing. At r1
+the model has been moved into the right region and TTA can refine it, which is
+where it pays most. At r2 the character is learnt and there is nothing left to
+adapt. The inverted U, previously a post-hoc reading of four characters, now
+appears *within* one character where the only variable is how much the model
+already knows. platypus therefore joins Goofy and Mickey rather than
+contradicting them: three of four characters end with TTA superseded, and
+Minnie (r2, +0.075) is the lone exception.
+
+**Round 3 is not indicated.** The r1→r2 gain is concentrated entirely at the
+fine thresholds — +8 points at @0.05, +7 at @0.1, **+1** at @0.2 — so coarse
+localisation has saturated at 0.830 and the rounds are only sharpening. EPE
+confirms it: −12.6 px over round 1, −1.5 px over round 2. A fourth round would
+be expected to return about +0.02, three scored points, which this split can
+display but cannot distinguish from noise on a single draw.
+
+**Unmasked, over all 21 joints.** 0.171 → 0.253 → 0.286 against a ceiling of
+153/245 = 0.624, so the pipeline reaches 46% of what the support annotation
+permits. The column rises monotonically across rounds, which rules out the
+reading that self-training merely sharpened the handful of easy central joints.
+
+### Done, 2026-12-31 — platypus round 1 (SUPERSEDED, measured on a 1-joint draw)
+
+> Kept for the record of how the measurement failed. Every number in this
+> section was taken on a support draw scoring one joint of 21, and the entry
+> above replaces all of them.
 
 **The fourth character, and the first from 3D CGI.** ZooBit's platypus, category
 9, 29 labelled images, 90-frame unlabelled pool, base checkpoint `self-train-r4`.
