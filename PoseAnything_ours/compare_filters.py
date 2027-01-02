@@ -213,12 +213,21 @@ def main():
         apply_adapter(model, a.adapter)
     model.to(a.device).eval()
 
+    # Identical to generate_pseudo.py, deliberately and not by coincidence: the
+    # point of this script is to judge two criteria on the input the DEPLOYED
+    # filter sees. Normalise-then-pad is not the same image as pad-then-
+    # normalise (the padding becomes mean grey instead of black), and the image
+    # size comes from the config rather than a literal 256.
+    imgsz = cfg.model.encoder_config.img_size
     preprocess = transforms.Compose([
-        transforms.ToPILImage(), Resize_Pad(256, 256),
         transforms.ToTensor(),
-        transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])])
-    gen = TopDownGenerateTargetFewShot(sigma=1, encoding='MSRA')
-    data_cfg = cfg.data_cfg if hasattr(cfg, 'data_cfg') else cfg.data['train']['data_cfg']
+        transforms.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
+        Resize_Pad(imgsz, imgsz)])
+    gen = TopDownGenerateTargetFewShot()
+    data_cfg = dict(cfg.data_cfg)
+    data_cfg['image_size'] = np.array([imgsz, imgsz])
+    data_cfg['joint_weights'] = None
+    data_cfg['use_different_joint_weights'] = False
 
     sup = json.load(open(a.support_coco, encoding='utf-8'))
     # build_support_pool reads an['file_name'], which COCO keeps on the image,
