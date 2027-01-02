@@ -42,19 +42,34 @@ import json
 import random
 from pathlib import Path
 
-import cv2
 import numpy as np
-import torch
-from mmcv import Config
-from mmcv.runner import load_checkpoint
-from mmpose.models import build_posenet
-from torchvision import transforms
 
-from models import *  # noqa: F401,F403  (registers custom classes)
-from models.datasets.pipelines.top_down_transform import TopDownGenerateTargetFewShot
-from demo_batch import SKELETON, Resize_Pad, apply_adapter, crop_char
-from generate_pseudo import (bbox_from_pts, build_support_pool, draw_subsets,
-                             pad_to_orig, predict)
+# Everything below this line needs mmcv, mmpose, torch and a built models
+# package. --from-csv needs none of them -- it is arithmetic on a file this
+# script wrote earlier -- so the imports are deferred into the one function
+# that runs the model. That is what lets the tables be recomputed on a machine
+# with no GPU and no 2022 mmcv, which is where most of the reading happens.
+def _imports():
+    global cv2, torch, Config, load_checkpoint, build_posenet, transforms
+    global TopDownGenerateTargetFewShot, SKELETON, Resize_Pad, apply_adapter
+    global crop_char, bbox_from_pts, build_support_pool, draw_subsets
+    global pad_to_orig, predict
+    import cv2, torch                                      # noqa: E401
+    from mmcv import Config
+    from mmcv.runner import load_checkpoint
+    from mmpose.models import build_posenet
+    from torchvision import transforms
+    # `import models`, not `from models import *`: the wildcard is illegal
+    # inside a function, and all it was ever for is the import-time side effect
+    # of registering the custom classes, which a plain import performs too.
+    import models  # noqa: F401
+    from models.datasets.pipelines.top_down_transform import \
+        TopDownGenerateTargetFewShot
+    from demo_batch import SKELETON, Resize_Pad, apply_adapter, crop_char
+    from generate_pseudo import (bbox_from_pts, build_support_pool,
+                                 draw_subsets, pad_to_orig, predict)
+    for k, v in list(locals().items()):
+        globals()[k] = v
 
 NUM_KPT = 21
 
@@ -148,10 +163,35 @@ def kfind(pattern, root, what):
     return str(hits[0])
 
 
+def paired_ci(disp_rank, conf, correct, frames, grid, n_boot=2000, seed=0):
+    """95% interval on (dispersion - heatmap) at each coverage.
+
+    Resamples FRAMES, not joints. A failed self-crop ruins every joint in one
+    frame at once, so joints within a frame are not independent and a
+    joint-level bootstrap reports an interval several times too narrow.
+
+    Paired: both criteria rank the same pairs, so the difference between the
+    columns is far better determined than either column on its own, and an
+    interval built from the two columns separately would hide a real effect.
+    """
+    rs = np.random.RandomState(seed)
+    uniq = np.unique(frames)
+    where = {f: np.flatnonzero(frames == f) for f in uniq}
+    diffs = {g: [] for g in grid}
+    for _ in range(n_boot):
+        pick = np.concatenate([where[f] for f in rs.choice(uniq, len(uniq))])
+        d = dict(curve(disp_rank[pick], correct[pick], True, grid))
+        c = dict(curve(conf[pick], correct[pick], False, grid))
+        for g in grid:
+            diffs[g].append(d[g] - c[g])
+    return {g: (float(np.percentile(v, 2.5)), float(np.percentile(v, 97.5)))
+            for g, v in diffs.items()}
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--config', required=True)
-    ap.add_argument('--checkpoint', required=True,
+    ap.add_argument('--config', default=None)
+    ap.add_argument('--checkpoint', default=None,
                     help='a path, or a bare filename to find under --kin')
     # These three are required in effect: either given, or resolved from --kin.
     ap.add_argument('--support-coco', default=None, help='the split support.json')
@@ -163,7 +203,7 @@ def main():
                          '(Kaggle: /kaggle/input); also the test seam')
     ap.add_argument('--name', default=None,
                     help='character, to disambiguate adapt_<name>/support.json')
-    ap.add_argument('--category', type=int, required=True)
+    ap.add_argument('--category', type=int, default=None)
     ap.add_argument('--adapter', default=None)
     ap.add_argument('--n-subsets', type=int, default=3)
     ap.add_argument('--shots', type=int, default=3)
@@ -171,7 +211,30 @@ def main():
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--device', default='cuda')
     ap.add_argument('--out', default=None, help='per-joint CSV, for re-analysis')
+    ap.add_argument('--n-boot', type=int, default=2000,
+                    help='bootstrap resamples for the CI; 0 skips it')
+    ap.add_argument('--from-csv', default=None,
+                    help='re-analyse an earlier --out instead of running the '
+                         'model: same tables, no GPU, seconds not minutes')
     a = ap.parse_args()
+
+    # Re-analysis needs none of the paths, the config or a GPU: the CSV holds
+    # every per-joint number the tables are computed from. This is the usual
+    # way to change the coverage grid, the PCK threshold or the bootstrap.
+    if a.from_csv:
+        import csv as _csv
+        with open(a.from_csv, newline='', encoding='utf-8') as fh:
+            rows = [{k: (v if k == 'frame' else float(v)) for k, v in r.items()}
+                    for r in _csv.DictReader(fh)]
+        print(f're-analysing {len(rows)} rows from {a.from_csv}')
+        a.out = None                      # nothing was written this run
+        report(rows, a)
+        return
+
+    _imports()
+    for k in ('config', 'checkpoint', 'category'):
+        if getattr(a, k) is None:
+            raise SystemExit(f'--{k} is required unless --from-csv is given.')
 
     # Fill in only what was not given, so an explicit path always wins and the
     # server command keeps working unchanged.
@@ -295,9 +358,21 @@ def main():
     if not rows:
         raise SystemExit('no scorable joints -- check --category and --eval-coco')
 
+    if a.out:
+        import csv
+        with open(a.out, 'w', newline='', encoding='utf-8') as fh:
+            w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows(rows)
+
+    report(rows, a)
+
+
+def report(rows, a):
     disp = np.array([r['disp'] for r in rows])
     conf = np.array([r['conf'] for r in rows])
     info = np.array([r['informed'] for r in rows], bool)
+    frames = np.array([r['frame'] for r in rows])
     ok_ens = np.array([r['err_ens'] for r in rows]) < a.pck_thr
     ok_prop = np.array([r['err_prop'] for r in rows]) < a.pck_thr
     ok_ref = np.array([r['err_ref'] for r in rows]) < a.pck_thr
@@ -312,24 +387,33 @@ def main():
     c_curve = curve(conf, ok_ens, False, grid)
     r_curve = curve(np.random.RandomState(0).rand(len(rows)), ok_ens, True, grid)
 
-    print('\n' + '=' * 66)
-    print(f'C2  dispersion vs heatmap confidence   cat={a.category}  '
+    cat = a.category if a.category is not None else 'from csv'
+    print('\n' + '=' * 84)
+    print(f'C2  dispersion vs heatmap confidence   cat={cat}  '
           f'PCK@{a.pck_thr}  n={len(rows)} scorable joints')
-    print('=' * 66)
+    print('=' * 84)
+    ci = paired_ci(disp_rank, conf, ok_ens, frames, grid, a.n_boot) \
+        if a.n_boot else None
     print(f'{"coverage":>9} | {"dispersion":>10} | {"heatmap":>8} | '
-          f'{"random":>7} | {"ours - theirs":>13}')
-    print('-' * 66)
+          f'{"random":>7} | {"ours - theirs":>13} | {"95% CI":>16}')
+    print('-' * 84)
     for (g, d), (_, c), (_, r) in zip(d_curve, c_curve, r_curve):
-        print(f'{g:>9.0%} | {d:>10.3f} | {c:>8.3f} | {r:>7.3f} | {d - c:>+13.3f}')
-    print('-' * 66)
+        band = ''
+        if ci:
+            lo, hi = ci[g]
+            band = f'[{lo:+.3f},{hi:+.3f}]' + ('' if lo <= 0 <= hi else ' *')
+        print(f'{g:>9.0%} | {d:>10.3f} | {c:>8.3f} | {r:>7.3f} | '
+              f'{d - c:>+13.3f} | {band:>16}')
+    print('-' * 84)
     print('Read the rows where coverage matches what the filter actually keeps.')
     print('A criterion that cannot beat the random column is not a criterion.')
-    print('If the two columns agree within noise, the claim in Section 1.3 has')
-    print('no support and the paper has to say so.')
+    print('The CI is paired and resamples frames; * marks an interval clear of')
+    print('zero. Rows without a * say the claim in Section 1.3 is unsupported')
+    print('at this sample size, and the paper has to say so.')
 
-    print('\n' + '=' * 66)
+    print('\n' + '=' * 84)
     print('Side question: which coordinate is being scored?')
-    print('=' * 66)
+    print('=' * 84)
     print(f'  ensemble mean of {a.n_subsets} subsets   PCK@{a.pck_thr} = {ok_ens.mean():.3f}')
     print(f'  proposal, full support            PCK@{a.pck_thr} = {ok_prop.mean():.3f}'
           '   <- what predict() returns today')
@@ -339,11 +423,6 @@ def main():
     print('  row is higher, every number in the paper is understated.')
 
     if a.out:
-        import csv
-        with open(a.out, 'w', newline='', encoding='utf-8') as f:
-            w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
-            w.writeheader()
-            w.writerows(rows)
         print(f'\nper-joint rows -> {a.out}')
 
 
