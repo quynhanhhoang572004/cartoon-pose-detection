@@ -417,10 +417,22 @@ def report(rows, a):
     # cancels per-joint noise, and a criterion can be weak per joint and strong
     # per frame. This is the row that matches deployment; the table above is
     # the mechanism underneath it.
+    #
+    # Average the raw dispersion over the INFORMED joints only. disp_rank puts
+    # inf on the uninformed ones so they sort last per joint, which is right
+    # there and fatal here: `informed` is a property of the fixed support set,
+    # so the same joints are uninformed in every frame, and a mean that
+    # includes them is inf for every frame -- the ranking collapses to file
+    # order and reads as "no better than random", which is not a result but a
+    # bug. A frame with nothing informed still ranks last, explicitly.
     uniq = np.unique(frames)
-    f_disp = np.array([disp_rank[frames == f].mean() for f in uniq])
-    f_conf = np.array([conf[frames == f].mean() for f in uniq])
-    f_ok = np.array([ok_ens[frames == f].mean() for f in uniq])
+    def _mean(vals, f, mask=None):
+        sel = frames == f if mask is None else (frames == f) & mask
+        return float(vals[sel].mean()) if sel.any() else np.inf
+    f_disp = np.array([_mean(disp, f, info) for f in uniq])
+    f_conf = np.array([_mean(conf, f, info) for f in uniq])
+    f_conf = np.where(np.isfinite(f_conf), f_conf, -np.inf)   # last either way
+    f_ok = np.array([_mean(ok_ens, f) for f in uniq])
     f_grid = [g for g in grid if round(g * len(uniq)) >= 3]
 
     def f_curve(score, low):
@@ -434,18 +446,45 @@ def report(rows, a):
           f'n={len(uniq)} frames')
     print('=' * 84)
     print(f'{"kept":>9} | {"dispersion":>10} | {"heatmap":>8} | {"random":>7} |'
-          f' {"ours - theirs":>13}')
+          f' {"ours - theirs":>13} | {"95% CI":>16}')
     print('-' * 84)
     rnd = np.random.RandomState(0).rand(len(uniq))
+
+    # The unit of this table is the frame, so the bootstrap is a plain paired
+    # resample of frames. It will be wide at n=34 -- that is the finding, not a
+    # reason to print the point estimate alone and invite reading a sign off
+    # noise.
+    f_ci = None
+    if a.n_boot:
+        rs = np.random.RandomState(0)
+        acc = {g: [] for g in f_grid}
+        for _ in range(a.n_boot):
+            b = rs.choice(len(uniq), len(uniq))
+            ok_b, d_b, c_b = f_ok[b], f_disp[b], f_conf[b]
+
+            def _c(score, low):
+                o = np.argsort(score if low else -score, kind='stable')
+                z = ok_b[o]
+                return {g: float(z[:max(1, int(round(g * len(b))))].mean())
+                        for g in f_grid}
+            d, c = _c(d_b, True), _c(c_b, False)
+            for g in f_grid:
+                acc[g].append(d[g] - c[g])
+        f_ci = {g: (float(np.percentile(v, 2.5)), float(np.percentile(v, 97.5)))
+                for g, v in acc.items()}
+
     for (g, d), (_, c), (_, r) in zip(f_curve(f_disp, True),
                                       f_curve(f_conf, False),
                                       f_curve(rnd, True)):
-        print(f'{g:>9.0%} | {d:>10.3f} | {c:>8.3f} | {r:>7.3f} | {d - c:>+13.3f}')
+        band = ''
+        if f_ci:
+            lo, hi = f_ci[g]
+            band = f'[{lo:+.3f},{hi:+.3f}]' + ('' if lo <= 0 <= hi else ' *')
+        print(f'{g:>9.0%} | {d:>10.3f} | {c:>8.3f} | {r:>7.3f} | '
+              f'{d - c:>+13.3f} | {band:>16}')
     print('-' * 84)
     print('Accuracy here is the FRACTION of a kept frame\'s joints that are')
     print('correct, averaged over kept frames -- what self-training consumes.')
-    print(f'Too few frames for a bootstrap ({len(uniq)}); read the sign and the')
-    print('gap to random, and label more frames before reporting a number.')
 
     print('\n' + '=' * 84)
     print('Side question: which coordinate is being scored?')
