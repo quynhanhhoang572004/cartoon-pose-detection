@@ -411,6 +411,42 @@ def report(rows, a):
     print('zero. Rows without a * say the claim in Section 1.3 is unsupported')
     print('at this sample size, and the paper has to say so.')
 
+    # ---- the decision the filter actually makes is per FRAME --------------
+    # Section 1.5.1 emits a frame when enough of its joints pass, so a
+    # criterion is used to rank frames, not joints. Averaging over ~17 joints
+    # cancels per-joint noise, and a criterion can be weak per joint and strong
+    # per frame. This is the row that matches deployment; the table above is
+    # the mechanism underneath it.
+    uniq = np.unique(frames)
+    f_disp = np.array([disp_rank[frames == f].mean() for f in uniq])
+    f_conf = np.array([conf[frames == f].mean() for f in uniq])
+    f_ok = np.array([ok_ens[frames == f].mean() for f in uniq])
+    f_grid = [g for g in grid if round(g * len(uniq)) >= 3]
+
+    def f_curve(score, low):
+        order = np.argsort(score if low else -score, kind='stable')
+        acc = f_ok[order]
+        return [(g, float(acc[:max(1, int(round(g * len(uniq))))].mean()))
+                for g in f_grid]
+
+    print('\n' + '=' * 84)
+    print(f'Per-FRAME selection, which is what the filter does   '
+          f'n={len(uniq)} frames')
+    print('=' * 84)
+    print(f'{"kept":>9} | {"dispersion":>10} | {"heatmap":>8} | {"random":>7} |'
+          f' {"ours - theirs":>13}')
+    print('-' * 84)
+    rnd = np.random.RandomState(0).rand(len(uniq))
+    for (g, d), (_, c), (_, r) in zip(f_curve(f_disp, True),
+                                      f_curve(f_conf, False),
+                                      f_curve(rnd, True)):
+        print(f'{g:>9.0%} | {d:>10.3f} | {c:>8.3f} | {r:>7.3f} | {d - c:>+13.3f}')
+    print('-' * 84)
+    print('Accuracy here is the FRACTION of a kept frame\'s joints that are')
+    print('correct, averaged over kept frames -- what self-training consumes.')
+    print(f'Too few frames for a bootstrap ({len(uniq)}); read the sign and the')
+    print('gap to random, and label more frames before reporting a number.')
+
     print('\n' + '=' * 84)
     print('Side question: which coordinate is being scored?')
     print('=' * 84)
