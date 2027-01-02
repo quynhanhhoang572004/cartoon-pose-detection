@@ -10,6 +10,148 @@ when the command finishes.
 
 ---
 
+## E-plan v2 · After the method review (2027-01-02)
+
+Supersedes the 2026-12-19 ranking below it. Four characters are now measured,
+so the hole is no longer "does it generalise" — it is that **the table is not
+yet honest**. Six defects, worst first:
+
+| # | defect | consequence |
+|---|---|---|
+| 1 | thresholds picked on **Goofy's `query.json`** | Goofy is not held-out |
+| 2 | round count chosen by a stopping rule reading Q ([train_pseudo.sh:558](train_pseudo.sh#L558)) | model selection on test |
+| 3 | rounds differ per character (1, 1, 2, 2) | the four columns are not comparable |
+| 4 | Goofy scores **7/21** joints; E-F says the same 39 images support 19/21 | measured on a bad support draw |
+| 5 | the per-draw mask (added 2027-01-02) **changes the filter** | Table 1 is no longer calibrated |
+| 6 | `selftrain.py` runs `keypoint_agg='attn'` **and** SupCon on | the paper describes `mean`, no SupCon |
+
+Where the numbers stand, frozen split `--trials 1 --seed 0`, PCK@0.05:
+
+| | Goofy | Mickey | Minnie | platypus |
+|---|---|---|---|---|
+| M0 | 0.435 | 0.416 | 0.352 | 0.261 |
+| self-trained | 0.583 | 0.556 | 0.599 | 0.444 |
+| delta | +0.148 | +0.140 | +0.247 | +0.183 |
+| joints scored /21 | 7 | 16 | 13 | 12 |
+| rounds run | 1 | 1 | 2 | 2 |
+
+Labelled characters: **9**. Source (in M0, `VALID_CLASS_IDS=[1,2,3,4,5]`): tom
+120, jerry 120, bugs_bunny 113, pink_panther 112, sylvester 105 annotations.
+Held out: goofy 39, mickey 59, minnie 43, platypus 29.
+
+### Critical path
+
+```
+A2 ──> B1 ──┬──> C1 ──> C2* ──> C3 ──> D3, D1, D2
+            └──> B2 ──> C4
+```
+
+`*` C2 is where the contribution lives or dies, and it needs no training.
+If only three things get done: **A2, C1, C2.**
+
+### A · Decisions. No compute.
+
+- [ ] **A1 — Goofy becomes the development character.**
+      Its `query.json` chose ε, τ, m, so its numbers are not held-out. It is
+      also the weakest measurement of the four (defect 4), so it costs least to
+      give up. Then add to method.tex §1.3.4: *"This character is excluded from
+      all reported test results."* Table keeps Mickey, Minnie, platypus.
+
+- [ ] **A2 — Settle the aggregation/SupCon contradiction. Do this first.**
+      `selftrain.py` → `train_merged_supcon.py` (`with_contrast_loss=True`) →
+      `train_merged.py` (`keypoint_agg='attn'`), and `selftrain.py` overrides
+      neither. Every number above was produced with attention aggregation and
+      SupCon on. Meanwhile `experiments.tex` reports `mean` beating `attn` at
+      every K (0.7736 vs 0.7634 at K=5).
+      **Check before deciding:** that ablation ran under `graph_agg.py`. Confirm
+      same backbone, same corpus, same 100-epoch schedule. If the conditions
+      differ, the ablation table is what goes, and `attn` stays.
+      *Everything in C is wasted if this is settled afterwards.*
+
+### B · Code. No compute.
+
+- [x] **B3 — per-draw mask + crop box from surviving joints.** Done
+      2027-01-02 in `generate_pseudo.py`. A joint unannotated in any shot of a
+      draw got a zero token, so every blind draw returned the same coordinate
+      and tier 1 read the agreement as confidence. On the platypus support set
+      only 12 of 21 joints are visible in all 5 shots; 6 of the rest were kept
+      wrongly 100% of the time. The coarse pass also built its crop box from
+      all 21 points, ignoring `visible`, so phantom joints stretched the box.
+
+- [x] **B1 — draw three *distinct* subsets.** Done 2027-01-02,
+      `generate_pseudo.draw_subsets()`, shared with `compare_filters.py`.
+      `rng.sample(pool, 3)` three times was independent, so two draws coincided
+      28% of the time and all three 1% of the time, making `d_j = 0` for every
+      joint — the exact failure the method section warns about for `k_d = K`.
+      Verified over 5000 seeds: 1432 runs with a repeat before, 0 after.
+      Sampling distinct also changes the blind-draw odds, and §1.3.1 now
+      carries the new ones:
+
+      | joint missing in | blind subsets of 10 | all 3 draws blind |
+      |---|---|---|
+      | 1 of 5 shots | 6 | 17% |
+      | 2 of 5 | 9 | 70% |
+      | 3+ of 5 | 10 | 100% |
+
+- [ ] **B2 — drop frames of U and S that sit near Q.**
+      Exclusion by image identity does not exclude near-duplicates, and
+      animation holds a pose for dozens of frames. This is the most dangerous
+      single objection to the headline number. Filter by frame-number distance
+      or image similarity; reuse the dedup logic in `mine_frames.py`.
+
+### C · Experiments, in this order.
+
+- [ ] **C1 — re-pick ε, τ, m on Goofy, with B1 and B3 in place.**
+      The mask rejects a joint missing from one shot ~94% of the time, so
+      coverage drops and `m = 4` may no longer be the right cut. Maximise
+      coverage × accuracy, subject to accuracy exceeding the model's own
+      PCK@0.05. Freeze the result and do not touch it again.
+      Cost: one inference pass, no training.
+
+- [ ] **C2 ⭐ — dispersion against heatmap confidence, at equal coverage.**
+      §1.3 argues that peak activations are the wrong criterion and that
+      support-ensemble dispersion is better. **No measurement supports this
+      yet.** Run both filters on Goofy, tune each to retain the *same number*
+      of joints, compare the accuracy of what they keep.
+      *Falsified if:* the two are equal within noise. Then the contribution is
+      "self-training helps", which is not new, and the paper needs reframing.
+      Cost: one inference pass, no training. **Run before any training.**
+
+- [ ] **C3 — re-run Mickey, Minnie, platypus at a fixed round count.**
+      Fixes defects 2 and 3 together. Use `N_rd = 2` for all three, disable the
+      Q-reading stopping rule, and report the PCK-per-round curve instead of
+      letting the rule pick. Cost: 6 Kaggle sessions.
+
+- [ ] **C4 — re-run platypus with B2 applied.**
+      Smallest pool (90 frames) so it is cheapest, and continuous CGI footage
+      means it has the most near-duplicates — the worst case. If the gain
+      survives, the limitation becomes a strength. Cost: 2 sessions.
+
+### D · Ablations, once the main table is sound.
+
+- [ ] **D1 — drop `D^-Q`: train on S + pseudo-labels only.**
+      If the result holds, the **source-free** claim comes back and the title
+      can change again. Cost: 2 sessions.
+
+- [ ] **D2 — `TEACHER_ADAPTER=0`.**
+      Does the adapter-as-teacher actually help? The comment at
+      [train_pseudo.sh:410](train_pseudo.sh#L410) suspects it *hurts* from
+      round 2, which would explain why round 2 gained only +0.009 on Goofy.
+      Never tested. Cost: 2 sessions.
+
+- [ ] **D3 — filter off (`--n-subsets 1`, no embedding, `--single-stage`).**
+      Separates this work from self-training in general: is +0.148 the filter,
+      or would any pseudo-label do? Second most important after C2.
+      Cost: 2 sessions.
+
+- [ ] **D4 — 40 epochs per round on platypus, tag `ep40`.**
+      `EPOCHS=40 bash train_pseudo.sh platypus 9 2 ep40`. The r0 row must come
+      back 0.261 or the split has changed and the rest is unreadable. If 40
+      wins at r2, every character has to be re-run at 40 — a table mixing 20
+      and 40 is not a table. Cost: 2 sessions.
+
+---
+
 ## E-plan · What to run next, in order (2026-12-19)
 
 Ranked by what each buys against what it costs. Tier 1 defends the paper's own

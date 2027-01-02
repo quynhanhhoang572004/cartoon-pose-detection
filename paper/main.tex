@@ -33,8 +33,8 @@
 \usepackage[hidelinks]{hyperref}
 \usepackage[capitalise]{cleveref}
 
-\title{Source-free adaptation of a category-agnostic pose estimator\\
-       to unseen cartoon characters}
+\title{Few-shot self-training of a category-agnostic pose estimator\\
+       for unseen cartoon characters}
 \author{}
 \date{}
 
@@ -42,33 +42,38 @@
 \maketitle
 
 % --------------------------------------------------------------------
-% Sections 1 and 2 are not written yet. The placeholders below exist so
-% that the cross-references in method.tex and experiments.tex resolve
-% and the document compiles from day one. Replace them, do not delete
-% the \label commands.
+% Sections 1 and 2 are not written yet. Keep the \section and \label
+% lines: method.tex and experiments.tex cross-reference them.
+%
+% Introduction, when written -- the claims the evidence currently supports:
+%   (i)   self-training with a support-ensemble filter adapts a CAPE model to
+%         an unseen cartoon character without source data or target labels,
+%         by +0.140 to +0.247 PCK@0.05 across FOUR characters (Goofy +0.148,
+%         Mickey +0.140, Minnie +0.247, platypus +0.183).
+%   (ii)  selection, not generation, is what makes the pseudo-labels
+%         informative -- retained labels reach 0.874 against ground truth
+%         while the model that produced them scores 0.435. This is NOT yet
+%         an A/B on the teacher; TEACHER_ADAPTER=0 has not been run.
+%   (iii) adapting the visual representation dominates architectural choices
+%         in this domain.
+% Do NOT claim an architectural advantage -- see sec:cape-baseline, which
+% explains why freezing both encoders makes the features fixed, not equal.
 % --------------------------------------------------------------------
 \section{Introduction}
 \label{sec:intro}
-\textcolor{gray}{To be written. The three claims this paper can currently
-support: (i) self-training with a support-ensemble filter adapts a CAPE model
-to an unseen cartoon character without source data or target labels, by
-$+0.148$ to $+0.247$ PCK@0.05 across three characters; (ii) the filter, not
-the teacher, is what makes the pseudo-labels informative; (iii) adapting the
-visual representation dominates architectural choices in this domain. Do not
-claim an architectural advantage -- see \cref{sec:cape-baseline}.}
 
+% Related work, when written -- three threads:
+%   category-agnostic pose estimation: pomnet, capeformer, poseanything,
+%     edgecape, capex
+%   source-free domain adaptation: shot, tent; applied to pose: post
+%   self-training: noisystudent, fixmatch
+% Positioning sentence: prior source-free pose work adapts a CATEGORY-SPECIFIC
+% model, whereas the support set of a CATEGORY-AGNOSTIC model is an input and
+% can therefore be resampled to expose the model's own uncertainty -- an axis
+% of perturbation unavailable to those methods. CapeX moves in the opposite
+% direction, discarding the support image in favour of text.
 \section{Related work}
 \label{sec:related}
-\textcolor{gray}{To be written. Three threads: category-agnostic pose
-estimation \cite{pomnet,capeformer,poseanything,edgecape,capex}; source-free
-domain adaptation \cite{shot,tent}, and its application to pose
-\cite{post}; and self-training \cite{noisystudent,fixmatch}. The
-positioning sentence: prior source-free pose work adapts a
-\emph{category-specific} model, whereas the support set of a
-\emph{category-agnostic} model is an input, and can therefore be resampled to
-expose the model's own uncertainty -- an axis of perturbation unavailable to
-those methods. Note that CapeX \cite{capex} moves in the opposite direction,
-discarding the support image in favour of text.}
 
 \input{method}
 
@@ -76,7 +81,6 @@ discarding the support image in favour of text.}
 
 \section{Conclusion}
 \label{sec:conclusion}
-\textcolor{gray}{To be written.}
 
 \bibliographystyle{plain}
 \bibliography{refs}

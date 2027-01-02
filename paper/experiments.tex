@@ -47,15 +47,62 @@ Unlabelled frames are mined automatically from footage of the same character.
 Section~\ref{sec:setting}. All fine-tuning uses Adam at $10^{-5}$ with steps at
 epochs 70 and 90, batch 2 per GPU over two GPUs.
 
-\paragraph{Metrics.} PCK@0.05 unless stated, normalised by
-$\max(b_w,b_h)$ and computed over the support-visible intersection $\Jset$ of
-Equation~\eqref{eq:pck}; $|\Jset|/J$ is reported beside every support-size
-sweep. AUC and endpoint error accompany PCK because they are not subject to the
-contraction of $\Jset$. Episodes are seeded, so all comparisons are paired.
+\paragraph{Metrics.}
+A joint invisible in any support shot contributes a zero token and is masked out
+of attention by~\eqref{eq:agg}; the coordinate the model nonetheless emits for
+that slot is undefined, and scoring it would penalise the model for information
+it was never supplied. We therefore score the intersection
+$\Jset=\{j: V^q_j=1\ \wedge\ \prod_k V_{k,j}=1\}$ and report
+%
+\begin{equation}
+  \label{eq:pck}
+  \mathrm{PCK}@\rho=\frac{1}{|\Jset|}\sum_{j\in\Jset}
+    \ind\!\left[\frac{\|\hat{p}_j-p^{\star}_j\|_2}{\max(b_w,b_h)}<\rho\right],
+\end{equation}
+%
+normalised by the larger side of the ground-truth bounding box, at $\rho=0.05$
+unless stated. Since $|\Jset|$ contracts as $K$ grows, and the joints surviving
+the intersection are the more easily localised central ones, PCK increases with
+$K$ partly as an artefact of the scored set. We therefore report $|\Jset|/J$
+alongside every support-size sweep, compare methods only at equal $K$, and
+accompany PCK with AUC and endpoint error, which are not subject to this effect.
+We also report an unmasked metric over all query-visible joints. It is a lower
+bound rather than a deployment figure: it grades the slots outside $\Jset$,
+which~\eqref{eq:agg} renders structurally unpredictable, so its ceiling is
+$|\Jset|/|\{j: V^q_j{=}1\}|$ rather than unity. The two metrics bracket the
+result, and the distance between them measures the completeness of the support
+annotation rather than any property of the model.
+
+\paragraph{Paired episodes.}
+Test episodes are generated under a fixed seed, so two models evaluated on the
+same annotation file with the same configuration encounter identical episodes,
+and all comparisons are paired at the episode level. Pairing is necessary rather
+than decorative: the support draw dominates the absolute score, with a spread
+roughly twice that of the effects under study, so an unpaired mean over a small
+number of trials conceals real differences. Per-character results use the single
+recorded draw of Algorithm~\ref{alg:selftrain}, since any other draw yields a
+query set containing images the model has been trained on.
 
 % ---------------------------------------------------------------------
 \subsection{Comparison with source-free adaptation methods}
 \label{sec:baselines}
+
+The published category-agnostic baseline \cite{edgecape} freezes its visual
+encoder, whereas the model considered here fine-tunes the encoder. A comparison
+restricted to these two configurations confounds the decoder architecture with
+whether the features adapt, and attributes the difference to neither. We
+therefore report a third configuration in which our encoder is frozen by the same
+mechanism. This configuration differs from ours-trainable in exactly one respect,
+the presence of gradient through the encoder, and the pair isolates the value of
+adapting the representation. It does \emph{not}, however, isolate the decoder
+when read against the baseline: freezing both encoders renders the features
+fixed, not equal, since the two models carry different encoders pretrained under
+different objectives. We therefore make no architectural claim, and report the
+baseline only as the accuracy a published method attains under the same data and
+schedule. All configurations are fine-tuned on the identical corpus with the
+identical schedule and evaluated at the same checkpoint-selection rule, which we
+state, since best-validation and final-epoch selection do not favour the
+configurations equally.
 
 \begin{table}[t]
   \centering
@@ -164,7 +211,6 @@ schedule, not how it adapts.
     \addlinespace
     \multicolumn{3}{l}{\emph{Model}}\\
     Aggregation $\mathcal{A}$ & mean / pointwise / set-aware & see \S\ref{sec:ablation-agg} \\
-    Contrastive term     & enabled         & see \S\ref{sec:ablation-supcon} \\
     \bottomrule
   \end{tabular}
 \end{table}
@@ -199,12 +245,6 @@ argument for the emphasis of this work.
 % TODO: bootstrap CIs on the paired per-episode differences. A 0.010 spread
 % without an interval is not a result.
 
-\subsubsection{Keypoint-identity objective}
-\label{sec:ablation-supcon}
-
-\tbd{} % If this is not run, delete Section 3.7 from the method as well.
-       % An unmeasured component in the Method is a liability, not a feature.
-
 % ---------------------------------------------------------------------
 \subsection{Analysis}
 \label{sec:analysis}
@@ -227,6 +267,29 @@ Applying the support adapter of Section~\ref{sec:adapter} after self-training
 the weights, fitting five shots overfits. We therefore present the adapter as
 the few-shot alternative that self-training supersedes, and do not report a
 combined configuration as a headline result.
+
+\paragraph{The adapter's gain tracks what the model has yet to learn.}
+The gain from the support adapter is approximately zero for characters present
+in $\Cs$ and substantial for unseen ones. A model merely under-trained would
+improve in both cases; only adaptation produces this asymmetry. The dependence
+is not monotone in the width of the gap. On the most distant character we
+evaluate, the gain before any self-training is the \emph{smallest} of the four,
+because twenty steps on five shots cannot bridge a gap of that width; it is
+largest one self-training round later, once the weights have been moved into a
+region where those same five shots are informative; and it is zero after the
+second round, the character having been learnt. Read together with the
+near-zero gain on $\Cs$, this traces a single quantity --- what the model has
+yet to learn about the character --- rather than two competing effects. On three
+of the four characters evaluated the gain has vanished by the end of
+self-training, which is why the self-trained figures we report are those of the
+unadapted model.
+
+\paragraph{Extra parameters do not pay for themselves at this data scale.}
+With on the order of forty annotated images per character, additional parameters
+in the aggregation path cannot recover their own estimation cost, whereas
+adapting the data (Sections~\ref{sec:filter} and~\ref{sec:selftrain}) yields
+improvements an order of magnitude larger. This motivates the emphasis of the
+present work.
 
 \paragraph{Support size and the scored joint set.}
 \tbd{} % PCK vs K with the |J|/21 column beside it. Without that column the

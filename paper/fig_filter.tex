@@ -33,7 +33,7 @@
     \draw[ar] (x) -- (f2);
     \draw[ar] (x) -- (f3);
 
-    \node[test, right=12mm of f2] (t1) {$d_j<\varepsilon R$};
+    \node[test, right=12mm of f2] (t1) {$d_j<\varepsilon$};
     \draw[ar] (f1) -- (t1);
     \draw[ar] (f2) -- (t1);
     \draw[ar] (f3) -- (t1);
@@ -47,7 +47,7 @@
     \node[above=1mm of t1, font=\scriptsize] {dispersion};
     \node[above=1mm of t2, font=\scriptsize] {prototype match};
     \node[font=\scriptsize, align=center, below=2mm of f3]
-      {independent draws from $\mathcal{S}$};
+      {distinct subsets of $\mathcal{S}$};
   \end{tikzpicture}}
   \caption{Pseudo-label selection. The first test is geometric: it rejects a
   joint whose estimated position depends on which shots conditioned the model.
