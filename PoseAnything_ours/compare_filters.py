@@ -221,7 +221,11 @@ def main():
     data_cfg = cfg.data_cfg if hasattr(cfg, 'data_cfg') else cfg.data['train']['data_cfg']
 
     sup = json.load(open(a.support_coco, encoding='utf-8'))
-    sup_anns = [an for an in sup['annotations'] if an['category_id'] == a.category]
+    # build_support_pool reads an['file_name'], which COCO keeps on the image,
+    # not the annotation -- join it on the way in, as generate_pseudo does.
+    sup_name = {im['id']: im['file_name'] for im in sup['images']}
+    sup_anns = [dict(an, file_name=sup_name[an['image_id']])
+                for an in sup['annotations'] if an['category_id'] == a.category]
     pool = build_support_pool(sup_anns, a.img_dir, gen, data_cfg, preprocess, a.device)
     assert len(pool) > a.shots, f'need more than {a.shots} support shots, have {len(pool)}'
     print(f'support: {len(pool)} shots, {a.n_subsets} distinct subsets of {a.shots}')
