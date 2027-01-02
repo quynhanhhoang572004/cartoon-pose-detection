@@ -1,0 +1,338 @@
+r"""C2 -- is support-ensemble dispersion a better pseudo-label selection
+criterion than heatmap peak confidence, at the SAME coverage?
+
+The method section argues that a coordinate regressor has no calibrated score,
+that heatmap peaks are the usual surrogate and a poor one under domain shift,
+and that the disagreement between predictions made from different support
+subsets is better. Nothing has measured that. This does.
+
+The comparison is a ranking problem, not a thresholding one. Both criteria see
+the SAME frames, the SAME crop and the SAME candidate joints; they differ only
+in the order they would accept them. So we rank every (frame, joint) pair by
+each criterion and read accuracy off at matched coverage. No threshold is
+tuned, which also means no threshold can be tuned to flatter one side.
+
+Run it on a DEVELOPMENT character -- one whose labels you are allowed to look
+at, and whose numbers you then keep out of the results table.
+
+    python compare_filters.py \
+        --config configs/cartoon/selftrain.py --checkpoint <base.pth> \
+        --support-coco ../data/adapt_goofy/support.json \
+        --eval-coco    ../data/adapt_goofy/query.json \
+        --img-dir      ../data/goofy_eval/images \
+        --category 7 --out ../data/adapt_goofy/c2_goofy.csv
+
+On Kaggle nothing about the task changes, only where the files are, so pass the
+tree of attached datasets and let the script find them by filename:
+
+    python compare_filters.py \
+        --config configs/cartoon/selftrain.py \
+        --checkpoint best_PCK_epoch_40.pth \
+        --kin /kaggle/input --name goofy \
+        --category 7 --out /kaggle/working/c2_goofy.csv
+
+It also answers a second question for free. `predict()` in generate_pseudo.py
+reads `points[:21]`, which is `initial_proposals` -- the graph-transformer
+refinement layers are discarded. This script scores the proposal and the final
+layer side by side, so one run says whether that costs anything.
+"""
+
+import argparse
+import json
+import random
+from pathlib import Path
+
+import cv2
+import numpy as np
+import torch
+from mmcv import Config
+from mmcv.runner import load_checkpoint
+from mmpose.models import build_posenet
+from torchvision import transforms
+
+from models import *  # noqa: F401,F403  (registers custom classes)
+from models.datasets.pipelines.top_down_transform import TopDownGenerateTargetFewShot
+from demo_batch import SKELETON, Resize_Pad, apply_adapter, crop_char
+from generate_pseudo import (bbox_from_pts, build_support_pool, draw_subsets,
+                             pad_to_orig, predict)
+
+NUM_KPT = 21
+
+
+# --------------------------------------------------------------------------
+#  one forward pass that also hands back the similarity map
+# --------------------------------------------------------------------------
+def predict_full(model, subset, q_t, skeleton):
+    """Full-support prediction. Returns
+        proposal [21,2], refined [21,2]  -- both in 256-pad space
+        conf     [21]                    -- max of sigmoid(similarity), the
+                                            heatmap peak value POST thresholds.
+    Calls model.predict directly because forward_test drops the similarity map.
+    """
+    K = len(subset)
+    meta = [{'sample_skeleton': [skeleton] * K, 'query_skeleton': skeleton,
+             'sample_joints_3d': [e['kp3d'] for e in subset],
+             'query_joints_3d': subset[0]['kp3d'],
+             'sample_center': [e['cen'] for e in subset],
+             'query_center': subset[0]['cen'],
+             'sample_scale': [e['scl'] for e in subset],
+             'query_scale': subset[0]['scl'],
+             'sample_rotation': [0] * K, 'query_rotation': 0,
+             'sample_bbox_score': [1] * K, 'query_bbox_score': 1,
+             'query_image_file': '', 'sample_image_file': [''] * K}]
+    with torch.no_grad():
+        out, proposals, sim, _ = model.predict(
+            [e['img'] for e in subset], [e['tgt'] for e in subset],
+            [e['w'] for e in subset], q_t, meta)
+    prop = proposals.squeeze().cpu().numpy()[:NUM_KPT] * 256.0
+    refined = out[-1].squeeze().cpu().numpy()[:NUM_KPT] * 256.0
+    # sim: [bs, num_query, h, w] -- the same tensor the heatmap loss sigmoids
+    conf = sim.sigmoid().flatten(2).max(-1).values.squeeze().cpu().numpy()[:NUM_KPT]
+    return prop, refined, conf
+
+
+def ensemble(model, pool, q_t, skeleton, n_subsets, shots, rng, device):
+    """N_d distinct subsets -> mean coordinate, dispersion, per-draw mask.
+
+    Shares draw_subsets with generate_pseudo so that what is measured here is
+    what the deployed filter does; a second copy would drift.
+    """
+    subsets = draw_subsets(pool, n_subsets, shots, rng)
+    preds = np.stack([predict(model, ss, q_t, skeleton, device) for ss in subsets], 0)
+    mean = preds.mean(0)
+    disp = np.linalg.norm(preds - mean[None], axis=2).max(0)
+    informed = np.ones(NUM_KPT, bool)
+    for ss in subsets:
+        for e in ss:
+            informed &= (e['w'].reshape(-1).cpu().numpy()[:NUM_KPT] > 0)
+    return mean, disp, informed
+
+
+# --------------------------------------------------------------------------
+#  accuracy at matched coverage
+# --------------------------------------------------------------------------
+def curve(score, correct, better_is_low, grid):
+    """Rank by `score`, report accuracy of the best-scoring fraction."""
+    order = np.argsort(score if better_is_low else -score, kind='stable')
+    c = np.asarray(correct, bool)[order]
+    n = len(c)
+    return [(g, float(c[:max(1, int(round(g * n)))].mean())) for g in grid]
+
+
+# --------------------------------------------------------------------------
+#  the same script on the server and on Kaggle -- only the paths differ
+# --------------------------------------------------------------------------
+def kfind(pattern, root, what):
+    """Resolve an input by FILENAME, never by dataset slug: a slug changes
+    when someone re-versions or renames a dataset, the filename does not.
+
+    It refuses to guess when a name is in more than one place. That matters
+    more here than in train_pseudo.sh, because `support.json` and `query.json`
+    are names that EVERY character's split repeats, so first-hit-wins would
+    quietly score one character's queries against another's support and report
+    a number that looks merely disappointing instead of wrong.
+
+    This mirrors `kfind` in train_pseudo.sh. The two cannot share an
+    implementation -- one is bash and one is Python -- so they have to be kept
+    honest with each other by hand.
+    """
+    hits = sorted(Path(root).rglob(pattern))
+    if not hits:
+        raise SystemExit(f'{what}: nothing matching {pattern} under {root}\n'
+                         f'  attach the dataset that holds it, or pass {what}.')
+    dirs = sorted({h.parent for h in hits})
+    if len(dirs) > 1:
+        listing = '\n'.join(f'      {d}' for d in dirs)
+        raise SystemExit(f'{what}: {pattern} is in {len(dirs)} folders:\n'
+                         f'{listing}\n  refusing to guess -- pass {what}.')
+    return str(hits[0])
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--config', required=True)
+    ap.add_argument('--checkpoint', required=True,
+                    help='a path, or a bare filename to find under --kin')
+    # These three are required in effect: either given, or resolved from --kin.
+    ap.add_argument('--support-coco', default=None, help='the split support.json')
+    ap.add_argument('--eval-coco', default=None, help='labelled frames to score on')
+    ap.add_argument('--img-dir', default=None)
+    ap.add_argument('--eval-img-dir', default=None, help='defaults to --img-dir')
+    ap.add_argument('--kin', default=None,
+                    help='tree of attached datasets to resolve paths under '
+                         '(Kaggle: /kaggle/input); also the test seam')
+    ap.add_argument('--name', default=None,
+                    help='character, to disambiguate adapt_<name>/support.json')
+    ap.add_argument('--category', type=int, required=True)
+    ap.add_argument('--adapter', default=None)
+    ap.add_argument('--n-subsets', type=int, default=3)
+    ap.add_argument('--shots', type=int, default=3)
+    ap.add_argument('--pck-thr', type=float, default=0.05)
+    ap.add_argument('--seed', type=int, default=0)
+    ap.add_argument('--device', default='cuda')
+    ap.add_argument('--out', default=None, help='per-joint CSV, for re-analysis')
+    a = ap.parse_args()
+
+    # Fill in only what was not given, so an explicit path always wins and the
+    # server command keeps working unchanged.
+    if a.kin and Path(a.kin).is_dir():
+        if not a.name:
+            raise SystemExit('--kin needs --name <character>: support.json and '
+                             'query.json are names every split repeats.')
+        if not a.support_coco:
+            a.support_coco = kfind(f'adapt_{a.name}/support.json', a.kin,
+                                   '--support-coco')
+        if not a.eval_coco:
+            a.eval_coco = kfind(f'adapt_{a.name}/query.json', a.kin, '--eval-coco')
+        if not Path(a.checkpoint).is_file():
+            a.checkpoint = kfind(Path(a.checkpoint).name, a.kin, '--checkpoint')
+        if not a.img_dir:
+            # Ask the character's OWN json which images it needs, then find the
+            # folder holding one of them. Hardcoding a filename here would make
+            # every character's run depend on one other character's data being
+            # attached, which is a bug this repo has already shipped once.
+            first = json.load(open(a.eval_coco, encoding='utf-8'))['images'][0]
+            a.img_dir = str(Path(kfind(Path(first['file_name']).name, a.kin,
+                                       '--img-dir')).parent)
+        print(f'resolved under {a.kin}:')
+        for k in ('checkpoint', 'support_coco', 'eval_coco', 'img_dir'):
+            print(f'  {k:13s} {getattr(a, k)}')
+
+    missing = [f'--{k.replace("_", "-")}' for k in
+               ('support_coco', 'eval_coco', 'img_dir') if not getattr(a, k)]
+    if missing:
+        raise SystemExit(f'give {", ".join(missing)}, or --kin <tree> --name <char>.')
+
+    a.eval_img_dir = a.eval_img_dir or a.img_dir
+    rng = random.Random(a.seed)
+
+    cfg = Config.fromfile(a.config)
+    model = build_posenet(cfg.model)
+    load_checkpoint(model, a.checkpoint, map_location='cpu')
+    if a.adapter:
+        apply_adapter(model, a.adapter)
+    model.to(a.device).eval()
+
+    preprocess = transforms.Compose([
+        transforms.ToPILImage(), Resize_Pad(256, 256),
+        transforms.ToTensor(),
+        transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])])
+    gen = TopDownGenerateTargetFewShot(sigma=1, encoding='MSRA')
+    data_cfg = cfg.data_cfg if hasattr(cfg, 'data_cfg') else cfg.data['train']['data_cfg']
+
+    sup = json.load(open(a.support_coco, encoding='utf-8'))
+    sup_anns = [an for an in sup['annotations'] if an['category_id'] == a.category]
+    pool = build_support_pool(sup_anns, a.img_dir, gen, data_cfg, preprocess, a.device)
+    assert len(pool) > a.shots, f'need more than {a.shots} support shots, have {len(pool)}'
+    print(f'support: {len(pool)} shots, {a.n_subsets} distinct subsets of {a.shots}')
+
+    ev = json.load(open(a.eval_coco, encoding='utf-8'))
+    id2name = {im['id']: im['file_name'] for im in ev['images']}
+    anns = [an for an in ev['annotations'] if an['category_id'] == a.category]
+    print(f'scoring {len(anns)} labelled frames\n')
+
+    rows = []          # one per (frame, joint) with a GT annotation
+    for n, an in enumerate(anns, 1):
+        frame = cv2.imread(str(Path(a.eval_img_dir) / id2name[an['image_id']]))
+        if frame is None:
+            continue
+        H, W = frame.shape[:2]
+
+        # two-stage self-crop, exactly as generate_pseudo does, so both
+        # criteria are judged on the image the deployed filter would see
+        q0 = preprocess(frame).flip(0)[None].to(a.device)
+        m0, _, v0 = ensemble(model, pool, q0, SKELETON, a.n_subsets, a.shots,
+                             rng, a.device)
+        rough = pad_to_orig(m0, H, W)
+        box_pts = rough[v0] if v0.sum() >= 3 else rough
+        bx0, by0, bx1, by1 = bbox_from_pts(box_pts, W, H, pad=0.3)
+        x0, y0, crop = (bx0, by0, frame[by0:by1, bx0:bx1]) \
+            if (bx1 - bx0 >= 5 and by1 - by0 >= 5) else (0, 0, frame)
+        ch, cw = crop.shape[:2]
+        q_t = preprocess(crop).flip(0)[None].to(a.device)
+
+        mean, disp, informed = ensemble(model, pool, q_t, SKELETON,
+                                        a.n_subsets, a.shots, rng, a.device)
+        prop, refined, conf = predict_full(model, pool, q_t, SKELETON)
+
+        off = np.array([x0, y0])
+        p_ens = pad_to_orig(mean, ch, cw) + off
+        p_prop = pad_to_orig(prop, ch, cw) + off
+        p_ref = pad_to_orig(refined, ch, cw) + off
+
+        gt = np.array(an['keypoints']).reshape(-1, 3)
+        gxy, gv = gt[:, :2], gt[:, 2] > 0
+        bb = an.get('bbox')
+        norm = max(bb[2], bb[3]) if bb else float((gxy[gv].max(0) - gxy[gv].min(0)).max())
+        for k in range(NUM_KPT):
+            if not gv[k]:
+                continue
+            rows.append({
+                'frame': id2name[an['image_id']], 'joint': k,
+                'disp': float(disp[k]),
+                'conf': float(conf[k]),
+                'informed': int(informed[k]),
+                'err_ens': float(np.linalg.norm(p_ens[k] - gxy[k]) / norm),
+                'err_prop': float(np.linalg.norm(p_prop[k] - gxy[k]) / norm),
+                'err_ref': float(np.linalg.norm(p_ref[k] - gxy[k]) / norm),
+            })
+        if n % 5 == 0:
+            print(f'  {n}/{len(anns)} frames')
+
+    if not rows:
+        raise SystemExit('no scorable joints -- check --category and --eval-coco')
+
+    disp = np.array([r['disp'] for r in rows])
+    conf = np.array([r['conf'] for r in rows])
+    info = np.array([r['informed'] for r in rows], bool)
+    ok_ens = np.array([r['err_ens'] for r in rows]) < a.pck_thr
+    ok_prop = np.array([r['err_prop'] for r in rows]) < a.pck_thr
+    ok_ref = np.array([r['err_ref'] for r in rows]) < a.pck_thr
+
+    # A joint unannotated in some shot of every draw is uninformed: its
+    # coordinate owes nothing to the support, and our criterion rejects it
+    # outright. Ranking it last is how that shows up here.
+    disp_rank = np.where(info, disp, np.inf)
+
+    grid = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    d_curve = curve(disp_rank, ok_ens, True, grid)
+    c_curve = curve(conf, ok_ens, False, grid)
+    r_curve = curve(np.random.RandomState(0).rand(len(rows)), ok_ens, True, grid)
+
+    print('\n' + '=' * 66)
+    print(f'C2  dispersion vs heatmap confidence   cat={a.category}  '
+          f'PCK@{a.pck_thr}  n={len(rows)} scorable joints')
+    print('=' * 66)
+    print(f'{"coverage":>9} | {"dispersion":>10} | {"heatmap":>8} | '
+          f'{"random":>7} | {"ours - theirs":>13}')
+    print('-' * 66)
+    for (g, d), (_, c), (_, r) in zip(d_curve, c_curve, r_curve):
+        print(f'{g:>9.0%} | {d:>10.3f} | {c:>8.3f} | {r:>7.3f} | {d - c:>+13.3f}')
+    print('-' * 66)
+    print('Read the rows where coverage matches what the filter actually keeps.')
+    print('A criterion that cannot beat the random column is not a criterion.')
+    print('If the two columns agree within noise, the claim in Section 1.3 has')
+    print('no support and the paper has to say so.')
+
+    print('\n' + '=' * 66)
+    print('Side question: which coordinate is being scored?')
+    print('=' * 66)
+    print(f'  ensemble mean of {a.n_subsets} subsets   PCK@{a.pck_thr} = {ok_ens.mean():.3f}')
+    print(f'  proposal, full support            PCK@{a.pck_thr} = {ok_prop.mean():.3f}'
+          '   <- what predict() returns today')
+    print(f'  final decoder layer, full support PCK@{a.pck_thr} = {ok_ref.mean():.3f}')
+    print('  generate_pseudo.predict() slices points[:21], which is the')
+    print('  proposal; the graph-transformer layers are discarded. If the last')
+    print('  row is higher, every number in the paper is understated.')
+
+    if a.out:
+        import csv
+        with open(a.out, 'w', newline='', encoding='utf-8') as f:
+            w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+            w.writeheader()
+            w.writerows(rows)
+        print(f'\nper-joint rows -> {a.out}')
+
+
+if __name__ == '__main__':
+    main()

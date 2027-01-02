@@ -153,14 +153,42 @@ def bbox_from_pts(pts, W, H, pad=0.3):
     return (max(0, int(x0)), max(0, int(y0)), min(W, int(x1)), min(H, int(y1)))
 
 
+def draw_subsets(pool, n_subsets, shots, rng):
+    """`n_subsets` DISTINCT support subsets of size `shots`.
+
+    Distinct, not independent. Independent sampling was the original code and
+    it quietly defeats the filter: with K=5 and shots=3 there are only
+    C(5,3)=10 subsets, so two of three draws coincide 28% of the time and all
+    three coincide 1% of the time. Identical draws produce identical
+    predictions, the spread is 0 for EVERY joint, and the frame sails through
+    with full coverage -- which is exactly the k_d = K failure the filter is
+    built to avoid, arrived at by accident.
+
+    Falls back to sampling with repeats only when the pool cannot supply
+    enough distinct subsets, which needs C(len(pool), shots) < n_subsets.
+    """
+    seen, subsets = set(), []
+    idx = list(range(len(pool)))
+    tries = 0
+    while len(subsets) < n_subsets:
+        key = tuple(sorted(rng.sample(idx, shots)))
+        tries += 1
+        if key in seen and tries < 200:
+            continue
+        seen.add(key)
+        subsets.append([pool[i] for i in key])
+    return subsets
+
+
 def filter_query(model, pool, prototypes, q_t, skeleton, a, rng, emb=None):
     """Run the support-ensemble (+ optional embedding) filter on ONE query.
     Returns (mean_256 [21,2], visible [21] bool, spread [21] px in 256-space).
     `emb` overrides a.use_embedding."""
     use_emb = a.use_embedding if emb is None else emb
     eps_px = a.eps * 256.0
-    preds = np.stack([predict(model, rng.sample(pool, a.shots), q_t, skeleton, a.device)
-                      for _ in range(a.n_subsets)], 0)        # [N, 21, 2]
+    subsets = draw_subsets(pool, a.n_subsets, a.shots, rng)
+    preds = np.stack([predict(model, ss, q_t, skeleton, a.device)
+                      for ss in subsets], 0)                  # [N, 21, 2]
     mean = preds.mean(0)
     # How far the subsets disagree, per keypoint, in 256-px space. It is the
     # filter's own criterion, so it costs nothing to also return it: a frame
@@ -168,7 +196,25 @@ def filter_query(model, pool, prototypes, q_t, skeleton, a, rng, emb=None):
     # that is what a curriculum needs in order to rank frames rather than
     # merely accept or reject them.
     spread = np.linalg.norm(preds - mean[None], axis=2).max(0)   # [21]
-    visible = spread < eps_px                                 # tier 1
+    # A joint unannotated in ANY shot of a draw gets a zero support token
+    # (head.py masks it out), so the coordinate the model returns for it is a
+    # function of the query image alone. Every blind draw returns the SAME
+    # uninformed coordinate, so `spread` is ~0 and the test below reads "all
+    # draws agreed" as "confident" -- exactly backwards. This is the common
+    # case, not an edge one: with K=5 and 3 shots per draw, a joint missing
+    # from 2 of the 5 shots is blind in all three draws 73% of the time, and
+    # one missing from 3 or more is blind always. On platypus only 12 of 21
+    # joints are visible in all five support shots.
+    # The embedding tier catches the joint that is in NO shot (its prototype is
+    # zero), but not one that is in some -- that prototype is perfectly good.
+    # So the mask has to be applied here, and it covers the coarse pass too,
+    # where `emb=False` means tier 1 is the only guard and a phantom joint
+    # drags the crop box with it.
+    informed = np.ones(preds.shape[1], bool)
+    for ss in subsets:
+        for e in ss:
+            informed &= (e['w'].reshape(-1).cpu().numpy()[:preds.shape[1]] > 0)
+    visible = (spread < eps_px) & informed                    # tier 1
     if use_emb:
         qemb = query_embeddings(model, pool[0]['img'], q_t, mean / 256.0)
         cos = (qemb * prototypes).sum(-1).cpu().numpy()
@@ -186,9 +232,15 @@ def pseudo_for_frame(model, pool, prototypes, frame, preprocess, skeleton, a, rn
     x0, y0, crop = 0, 0, frame
     if not a.single_stage:
         q0 = preprocess(frame).flip(0)[None].to(a.device)
-        m0, _, _ = filter_query(model, pool, prototypes, q0, skeleton, a, rng, emb=False)
+        m0, v0, _ = filter_query(model, pool, prototypes, q0, skeleton, a, rng, emb=False)
         rough = pad_to_orig(m0, H, W)                         # rough keypoints, original px
-        bx0, by0, bx1, by1 = bbox_from_pts(rough, W, H, pad=0.3)
+        # Build the box from the joints this pass actually trusts. Taking all
+        # 21 lets a joint the support never annotated -- whose coordinate owes
+        # nothing to the support -- stretch the box, and every later estimate
+        # is made on that crop. Fall back to all points when too few survive
+        # for a box to mean anything.
+        box_pts = rough[v0] if v0.sum() >= 3 else rough
+        bx0, by0, bx1, by1 = bbox_from_pts(box_pts, W, H, pad=0.3)
         if bx1 - bx0 >= 5 and by1 - by0 >= 5:
             x0, y0, crop = bx0, by0, frame[by0:by1, bx0:bx1]
     ch, cw = crop.shape[:2]
